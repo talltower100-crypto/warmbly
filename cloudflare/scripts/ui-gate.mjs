@@ -31,8 +31,30 @@ const tabPairs = tabsMatch ? [...tabsMatch[0].matchAll(/\["([a-z-]+)",\s*"([^"]+
 check("exactly 6 top-level tabs", tabPairs.length === 6, tabPairs.map((t) => t[0]).join(",") || "none found");
 check("tab ids and labels", JSON.stringify(tabPairs) === JSON.stringify(EXPECTED_TABS), JSON.stringify(tabPairs));
 check("sidebar renders from TABS only", html.includes("TABS.map(") && !html.includes("NAV.splice") && !html.includes("var NAV"));
-for (const re of [/Freemium/i, /Upgrade Now/i, /upgrade to (unlock|access)/i, /pricing modal/i]) {
+for (const re of [/Freemium/i, /Upgrade Now/i, /upgrade to (unlock|access)/i, /pricing modal/i,
+  /business plan required/i, /plan required to (use|access|unlock)/i, /unlock this feature/i,
+  /your plan (has )?ended/i, /subscribe to (use|access|unlock)/i]) {
   check("no freemium gating string " + re, !re.test(html));
+}
+// Placeholder / unfinished-copy patterns in *visible* text only. Editor and
+// template variable syntax ({{first_name}}) is legitimate inside script
+// strings, so it must never be scanned in source; if it leaks into rendered
+// text the visible scan below fails.
+for (const re of [/lorem ipsum/i, /\{\{[^}]+\}\}/, /\bTODO\b/, /\bTBD\b/, /\bFIXME\b/,
+  /coming soon/i, /placeholder text/i, /sample text here/i, /your text here/i]) {
+  const m = visible.match(re);
+  check("no visible placeholder " + re, !m, m ? JSON.stringify(visible.slice(Math.max(0, m.index - 60), m.index + 80)) : "");
+}
+// Parity surfaces (PRD sections 7.7-7.8, 9-11): onboarding checklist,
+// help/shortcuts, empty/skeleton states, a11y + responsive + dark hardening.
+for (const marker of ["Getting started", "gettingStartedHtml", "dismissGettingStarted",
+  "Help and keyboard shortcuts", "openHelp", "helpSectionHtml", "shortcutsHtml",
+  "empty-state", "emptyState(", "skeletonHtml", "aria-busy",
+  ":focus-visible", "prefers-reduced-motion", "min-height:40px", "skip-link",
+  "aria-current", 'scope="col"', "body.dark .empty-state", "body.dark .table-wrap",
+  "@media(max-width:1440px)", "@media(max-width:1024px)", "@media(max-width:768px)",
+  "@media(max-width:480px)", "word-break:normal", "hyphens:none"]) {
+  check("parity surface present: " + marker, html.includes(marker));
 }
 check("PlusVibe shell present", html.includes("topbar") && html.includes("rail-toggle") && html.includes("openPalette"));
 check("sub-navigation rendered in shell", html.includes("subnavHtml()") && html.includes("subnav-item"));
@@ -44,7 +66,7 @@ const EXPECTED_GROUPS = {
   leads: ["contacts", "prospects", "lead-finder", "tags-labels", "visitors", "crm"],
   inbox: ["inbox", "unibox", "copilot"],
   mailboxes: ["mailboxes", "warmup", "mailbox-fleet", "deliverability", "deliverability-pro", "provisioning"],
-  settings: ["settings", "agency", "developer", "developers", "webhooks", "security", "enterprise-sso"],
+  settings: ["settings", "settings-billing", "settings-profile", "settings-workspaces", "settings-account-keys", "agency", "settings-notifications", "settings-members", "settings-blocklist", "settings-workspace-keys", "webhooks", "settings-integrations", "settings-labels", "settings-tags", "settings-fields", "settings-deliverability", "settings-dfy", "developer", "developers", "security", "enterprise-sso", "settings-system"],
 };
 const groupsMatch = html.match(/var TAB_GROUPS = \{([\s\S]*?)\n\};/);
 const groups = {};
@@ -58,9 +80,38 @@ for (const [tab, sections] of Object.entries(EXPECTED_GROUPS)) {
   check("tab group " + tab, JSON.stringify(groups[tab] || []) === JSON.stringify(sections), (groups[tab] || []).join(",") || "missing");
 }
 const allSections = Object.values(groups).flat();
-check("33 sections, each exactly once", allSections.length === 33 && new Set(allSections).size === 33, allSections.length + " sections");
+check("48 sections, each exactly once", allSections.length === 48 && new Set(allSections).size === 48, allSections.length + " sections");
 for (const section of ["tags-labels","campaign-tools","mailbox-fleet","deliverability-pro","unibox","copilot","prospects","analytics","agency","credits","security","developer","developers","webhooks","provisioning","lead-finder","dialer","visitors","voice-chat","enterprise-sso","lifecycle","templates","benchmarks"]) {
   check("section registered: " + section, html.includes('"' + section + '"'));
+}
+// Section registry vs tab mapping: every registerSection() call in the
+// served snippets must land on a mapped section (an unmapped registration
+// would be pushed under Settings and break the 33-section model), labels
+// must match the mapping, and every mapped section must be backed by either
+// a core view or a registered extra view. No feature may be lost or buried.
+const CORE_VIEWS = ["dashboard", "campaigns", "contacts", "mailboxes", "warmup", "inbox", "crm", "automations", "deliverability", "settings"];
+const registered = [...html.matchAll(/registerSection\("([a-z-]+)",\s*"([^"]+)"/g)].map((m) => [m[1], m[2]]);
+const registeredIds = registered.map((r) => r[0]);
+check("extra sections registered", registeredIds.length >= 20, registeredIds.length + " registrations");
+check("no duplicate section registrations", new Set(registeredIds).size === registeredIds.length,
+  registeredIds.filter((id, i) => registeredIds.indexOf(id) !== i).join(","));
+const mappedLabels = {};
+if (groupsMatch) {
+  for (const line of groupsMatch[1].split("\n")) {
+    for (const m of line.matchAll(/\["([a-z-]+)",\s*"([^"]+)"\]/g)) mappedLabels[m[1]] = m[2];
+  }
+}
+for (const [id, label] of registered) {
+  check("registered section is mapped: " + id, allSections.includes(id));
+  check("registered label matches mapping: " + id, mappedLabels[id] === label,
+    "registered " + JSON.stringify(label) + " vs mapped " + JSON.stringify(mappedLabels[id]));
+}
+for (const section of allSections) {
+  check("mapped section has a view: " + section,
+    CORE_VIEWS.includes(section) || registeredIds.includes(section));
+}
+for (const core of CORE_VIEWS) {
+  check("core view wired in render(): " + core, new RegExp(core + ": view[A-Z]").test(html));
 }
 console.log(failed ? "\nUI gate FAILED: " + failed : "\nUI gate passed");
 process.exit(failed ? 1 : 0);
