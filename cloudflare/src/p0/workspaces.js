@@ -581,6 +581,14 @@ export function createWorkspaces(deps) {
       }
       if (!seg[3] && method === "GET")
         return json({ workspace_id: targetId, name: org.name, status: org.status || "active", usage: await counts(env, targetId) });
+      if (!seg[3] && (method === "PATCH" || method === "PUT")) {
+        const d = await bodyJSON(req);
+        const name = String(d.name || "").trim();
+        if (!name) return failCode("A workspace name is required.", 400, "missing_name");
+        await run(env, `UPDATE organizations SET name=? WHERE id=?`, name, targetId);
+        await logActivity(env, orgId, "workspace_renamed", "organization", targetId, name);
+        return json({ workspace_id: targetId, name, status: org.status || "active" });
+      }
       return failCode("Not found.", 404, "not_found");
     }
     if (method === "GET") {
@@ -702,6 +710,7 @@ function privacyRequest() {
     ["POST", "/api/workspaces/copy-settings", "Copy settings between owned workspaces"],
     ["GET", "/api/workspaces/usage", "Usage dashboard across owned workspaces"],
     ["GET", "/api/workspaces/{id}/impact", "Workspace on/off impact preview"],
+    ["PATCH", "/api/workspaces/{id}", "Rename an owned workspace"],
     ["POST", "/api/workspaces/{id}/toggle", "Turn a workspace on or off"],
     ["GET", "/api/workspaces/{id}/deep-links", "Deep links into a workspace"],
     ["GET", "/api/workspaces/connect-links", "Mailbox connect links"],
