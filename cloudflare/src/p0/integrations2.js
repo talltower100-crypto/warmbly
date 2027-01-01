@@ -497,7 +497,7 @@ export function createIntegrations2(deps) {
       api("/api/integrations2").catch(function () { return { connectors: [] }; })
     ]).then(function (r) {
       var counts = r[0] || {}, tools = r[1] || {}, agents = r[2] || [], connectors = (r[3] && r[3].connectors) || [];
-      var stats = '<div class="grid" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px;margin-bottom:16px">'
+      var stats = '<div class="grid" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(180px,100%),1fr));gap:12px;margin-bottom:16px">'
         + '<div class="card"><div class="muted">API operations</div><div style="font-size:28px">' + esc(counts.total_operations || "—") + '</div><div class="muted">'
         + esc(counts.native_operations || 0) + " native + " + esc(counts.alias_operations || 0) + " compatibility aliases</div></div>"
         + '<div class="card"><div class="muted">MCP tools</div><div style="font-size:28px">' + esc(tools.count || counts.mcp_tools || "—") + '</div><div class="muted">Streamable HTTP at /mcp, read-only by default</div></div>'
@@ -522,7 +522,7 @@ export function createIntegrations2(deps) {
           + '<button class="btn-ghost" onclick="devTest(' + q(c.id) + "," + q(c.name) + ')">Test</button>'
           + '<button class="btn-ghost" onclick="devSync(' + q(c.id) + "," + q(c.name) + ')">Sync now</button></div></div>';
       }).join("");
-      var grid = "<h3>Integrations</h3><div style=\\"display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px\\">" + cards + "</div>";
+      var grid = "<h3>Integrations</h3><div style=\\"display:grid;grid-template-columns:repeat(auto-fit,minmax(min(260px,100%),1fr));gap:12px\\">" + cards + "</div>";
       shell(head("Developers", "API, MCP agents, CLI/SDK and integrations for this workspace.") + stats + docs + agentsHtml + grid);
     }).catch(function (e) {
       shell(head("Developers", "Something needs attention") + '<div class="error">' + esc(e.message || e) + "</div>");

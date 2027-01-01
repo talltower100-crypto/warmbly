@@ -169,5 +169,22 @@ for (const section of allSections) {
 for (const core of CORE_VIEWS.filter((c) => !c.startsWith("settings-"))) {
   check("core view wired in render(): " + core, new RegExp(core + ": view[A-Z]").test(html));
 }
+// Rendered text-clipping sweep (scripts/text-sweep.mjs): runs when a
+// Chrome binary is available, so a version that clips descriptive text
+// at any width fails the gate. Set WARMBLY_SKIP_TEXT_SWEEP=1 to skip.
+if (!process.env.WARMBLY_SKIP_TEXT_SWEEP) {
+  const { spawnSync } = await import("node:child_process");
+  const { existsSync } = await import("node:fs");
+  const chrome = process.env.CHROME_BIN
+    || ["/opt/meta-chromium/chrome", "/usr/bin/chromium", "/usr/bin/google-chrome"].find((p) => existsSync(p));
+  if (chrome) {
+    const sweep = spawnSync(process.execPath,
+      [new URL("./text-sweep.mjs", import.meta.url).pathname],
+      { stdio: "inherit", env: { ...process.env, WARMBLY_URL: BASE, CHROME_BIN: chrome } });
+    check("rendered text sweep: no clipped text at any width", sweep.status === 0);
+  } else {
+    console.log("  SKIP rendered text sweep (no Chrome binary; set CHROME_BIN)");
+  }
+}
 console.log(failed ? "\nUI gate FAILED: " + failed : "\nUI gate passed");
 process.exit(failed ? 1 : 0);

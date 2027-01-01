@@ -1132,7 +1132,7 @@ function viewLifecycle() {
       return '<div class="card" style="margin-bottom:0"><div class="stat-label">' + esc(label)
         + '</div><div class="stat-value">' + esc(value) + '</div><div class="stat-note">' + esc(note) + '</div></div>';
     }
-    var cards = '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:14px;margin-bottom:18px">'
+    var cards = '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(160px,100%),1fr));gap:14px;margin-bottom:18px">'
       + card("Contacts", o.contacts || 0, (consent.subscribed || 0) + " subscribed")
       + card("Segments", o.segments || 0, "Rule-based audiences")
       + card("Broadcasts", o.broadcasts || 0, "Consent-checked sends")

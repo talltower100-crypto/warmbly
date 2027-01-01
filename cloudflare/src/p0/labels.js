@@ -736,7 +736,7 @@ function viewTagsLabels() {
         '<button class="btn-ghost" onclick="tlNewVariable()">New custom variable</button>' +
         '<button class="btn-ghost" onclick="tlNewLabel()">New label</button>' +
         '<button class="btn" onclick="tlNewTag()">New tag</button>')
-      + '<div class="grid" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin-bottom:20px">' + statusCards + "</div>"
+      + '<div class="grid" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(150px,100%),1fr));gap:12px;margin-bottom:20px">' + statusCards + "</div>"
       + "<h2>Tags</h2>" + table(["Tag", "Type", "Description", "Records", ""], tagRows)
       + "<h2 style=\\"margin-top:28px\\">Reply labels</h2>"
       + table(["Label", "Sentiment", "AI detection", "Trigger", "Confidence", "Actions", "Leads", ""], labelRows)

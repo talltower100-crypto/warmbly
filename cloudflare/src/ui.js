@@ -321,7 +321,7 @@ tr.acct-highlight td{background:#eef2ff}
 .drawer-tabs button{border:1px solid var(--pv-border);background:#fff;border-radius:999px;padding:7px 16px;font:inherit;font-weight:700;color:#475569;white-space:nowrap}
 .drawer-tabs button.active{background:var(--pv-primary);border-color:var(--pv-primary);color:#fff}
 .drawer-foot{position:sticky;bottom:-22px;background:#fff;border-top:1px solid var(--pv-border);padding:14px 0 4px;margin-top:20px;display:flex;gap:10px;flex-wrap:wrap;align-items:center}
-.form-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:0 16px}
+.form-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(210px,100%),1fr));gap:0 16px}
 .provider-row{display:flex;gap:14px;align-items:center;width:100%;min-width:0;white-space:normal;overflow-wrap:break-word;text-align:left;background:#fff;border:1px solid var(--pv-border);border-radius:13px;padding:15px 16px;margin-bottom:10px;font:inherit;cursor:pointer}
 .provider-row:hover{border-color:#a5b4fc;background:#f8faff}
 .provider-row .provider-chip{width:42px;height:42px;font-size:17px;border-radius:12px}
@@ -354,12 +354,12 @@ body.dark .filter-panel label,body.dark .kebab-menu button{color:var(--pv-text)}
 .settings-item:hover{background:#eef2ff;color:var(--pv-primary)}
 .settings-item.active{background:var(--pv-primary);color:#fff}
 .settings-body{min-width:0}
-.integration-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:14px;margin-bottom:18px}
+.integration-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(260px,100%),1fr));gap:14px;margin-bottom:18px}
 .integration-card{background:#fff;border:1px solid var(--pv-border);border-radius:var(--pv-radius);padding:17px;min-width:0;display:flex;flex-direction:column;gap:9px}
 .integration-card h3{margin:0}
 .integration-card .spacer{flex:1}
 .logo-chip{width:40px;height:40px;border-radius:11px;background:#eef2ff;color:var(--pv-primary);display:inline-flex;align-items:center;justify-content:center;font-weight:800;font-size:17px;flex:0 0 auto}
-.event-picker{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:6px 14px;max-height:300px;overflow:auto;border:1px solid var(--pv-border);border-radius:11px;padding:12px;margin-top:8px}
+.event-picker{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(210px,100%),1fr));gap:6px 14px;max-height:300px;overflow:auto;border:1px solid var(--pv-border);border-radius:11px;padding:12px;margin-top:8px}
 .event-picker label{display:flex;gap:8px;align-items:flex-start;margin:0;font-weight:550;color:var(--pv-text)}
 .event-picker input{width:auto;margin-top:3px;flex:0 0 auto}
 .color-dot{display:inline-block;width:13px;height:13px;border-radius:99px;border:1px solid rgba(15,23,42,.22);vertical-align:-2px;margin-right:8px;flex:0 0 auto}
@@ -389,7 +389,8 @@ input,select,textarea{min-height:44px}
 input[type=checkbox],input[type=radio]{min-height:20px;width:20px;height:20px}
 .inline-select{min-height:40px}
 h1,h2,h3,p,td,th,label,.sub,.muted,.help,.stat-note,.presence-names{word-break:normal;overflow-wrap:break-word;hyphens:none}
-.badge,.btn,.btn-ghost,.btn-danger,.usage-pill,.stat-label,.bar-label,th,.help-topic,.gs-step,.provider-row,.kpi-btn,button.kpi{white-space:normal}
+.btn,.btn-ghost,.btn-danger,.usage-pill,.stat-label,.bar-label,th,.help-topic,.gs-step,.provider-row,.kpi-btn,button.kpi{white-space:normal}
+.badge{white-space:nowrap;flex:0 0 auto}
 .badge{line-height:1.35;text-align:center}
 .stat-label{color:var(--pv-muted)}
 .bar-label{font-size:12px;color:var(--pv-muted)}
@@ -6848,7 +6849,7 @@ function render() {
   if (!views[section]) section = "dashboard";
   views[section]();
 }
-(function boot() {
+function boot() {
   var params = new URLSearchParams(location.search);
   inviteToken = params.get("invite") || "";
   pendingConnected = params.get("connected") || "";
@@ -6878,7 +6879,11 @@ function render() {
   } else {
     renderLogin();
   }
-})();
+}
+// Section snippets register after this script; boot after parsing so deep
+// links to registered sections (for example ?section=lifecycle) resolve.
+if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", boot);
+else boot();
 </script>
 </body>
 </html>

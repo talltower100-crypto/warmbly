@@ -473,7 +473,7 @@ function viewAnalytics() {
       return '<div class="card" style="margin-bottom:0"><div class="stat-label">' + esc(label) + '</div><div class="stat-value">'
         + esc(value) + '</div><div class="stat-note">' + esc(note) + "</div></div>";
     }
-    var cards = '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:14px;margin-bottom:18px">'
+    var cards = '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(170px,100%),1fr));gap:14px;margin-bottom:18px">'
       + card("Sent", t.sent || 0, (t.contacted || 0) + " people contacted")
       + card("Open rate", (t.open_rate || 0) + "%", (t.unique_opens || 0) + " unique opens")
       + card("Reply rate", (t.reply_rate || 0) + "%", (t.positive_replies || 0) + " positive replies")

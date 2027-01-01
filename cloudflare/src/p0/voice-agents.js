@@ -40,7 +40,7 @@ header{padding:20px 24px;display:flex;justify-content:space-between;align-items:
 .hero h1{font-size:42px;line-height:1.15;margin:0 0 16px;overflow-wrap:break-word}
 .hero p{font-size:19px;color:#475569}
 .cta{display:inline-block;margin-top:24px;background:${color};color:#fff;padding:14px 28px;border-radius:10px;text-decoration:none;font-weight:600}
-.grid{max-width:1024px;margin:0 auto;padding:24px;display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:16px}
+.grid{max-width:1024px;margin:0 auto;padding:24px;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(240px,100%),1fr));gap:16px}
 .card{border:1px solid #e2e8f0;border-radius:14px;padding:20px}
 .card h3{margin-top:0}
 .about{max-width:760px;margin:0 auto;padding:24px}
