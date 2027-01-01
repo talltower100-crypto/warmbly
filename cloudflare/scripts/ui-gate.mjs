@@ -144,7 +144,7 @@ for (const [tab, sections] of Object.entries(EXPECTED_GROUPS)) {
   check("tab group " + tab, JSON.stringify(groups[tab] || []) === JSON.stringify(sections), (groups[tab] || []).join(",") || "missing");
 }
 const allSections = Object.values(groups).flat();
-check("67 sections, each exactly once", allSections.length === 67 && new Set(allSections).size === 50, allSections.length + " sections");
+check("67 sections, each exactly once", allSections.length === 67 && new Set(allSections).size === 67, allSections.length + " sections");
 for (const section of ["tags-labels","campaign-tools","mailbox-fleet","deliverability-pro","unibox","copilot","prospects","analytics","agency","credits","security","developer","developers","webhooks","provisioning","lead-finder","dialer","visitors","voice-chat","enterprise-sso","lifecycle","templates","benchmarks"]) {
   check("section registered: " + section, html.includes('"' + section + '"'));
 }
