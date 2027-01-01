@@ -684,7 +684,7 @@ export function createLabels(deps) {
   };
 }
 
-const UI_SNIPPET = `
+const UI_SNIPPET = `<script>
 window.tlState = { tags: [], labels: [], summary: null, prompt: "" };
 function tlQ(v) { return esc(JSON.stringify(String(v == null ? "" : v))); }
 function tlLoad() {
@@ -844,4 +844,4 @@ function tlSavePrompt() {
     .catch(function (e) { toast(e.message || e, "error"); });
 }
 window.registerSection("tags-labels", "Tags & Labels", viewTagsLabels);
-`;
+<\/script>`;

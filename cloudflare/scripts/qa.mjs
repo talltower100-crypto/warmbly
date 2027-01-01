@@ -230,9 +230,9 @@ async function main() {
   const epCount = await api("/api/developer/endpoint-count", { token: tokenA });
   check("API operation count >=300", JSON.stringify(epCount.data || {}).match(/\d+/) && Math.max(...(JSON.stringify(epCount.data).match(/\d+/g) || [0]).map(Number)) >= 300, JSON.stringify(epCount.data).slice(0,200));
   const mcpList = await api("/mcp", { method: "POST", token: tokenA, body: { jsonrpc: "2.0", id: 1, method: "tools/list", params: {} } });
-  const toolCount = mcpList.data?.result?.tools?.length || mcpList.data?.tools?.length || 0;
+  const toolCount = mcpList.json?.result?.tools?.length || mcpList.data?.result?.tools?.length || 0;
   check("MCP tools/list >=180 tools", toolCount >= 180, "tools=" + toolCount + " status=" + mcpList.status);
-  const render = await api("/api/copy/render", { method: "POST", token: tokenA, body: { template: "Hi {{first_name|there}}", context: { first_name: "Sam" } } });
+  const render = await api("/api/copy/render", { method: "POST", token: tokenA, body: { body: "Hi {{first_name|there}}", variables: { first_name: "Sam" } } });
   check("copy renderer live", render.status < 500 && JSON.stringify(render.data || {}).includes("Sam"), JSON.stringify(render.data).slice(0,160));
   const tag = await api("/api/tags", { method: "POST", token: tokenA, body: { name: "QA Tag " + suffix, color: "#f97316" } });
   check("tag create live", tag.status === 200 || tag.status === 201, "status " + tag.status);
@@ -240,6 +240,10 @@ async function main() {
   check("credit ledger live", credits.status === 200, "status " + credits.status);
   const llms = await fetch(BASE + "/llms.txt").then(async (r) => ({ status: r.status, text: await r.text() })).catch(() => ({ status: 0, text: "" }));
   check("llms.txt served", llms.status === 200 && llms.text.length > 50, "status " + llms.status);
+  const dashHtml = await fetch(BASE + "/").then((r) => r.text()).catch(() => "");
+  const visibleText = dashHtml.replace(/<script[\s\S]*?<\/script>/gi, " ").replace(/<style[\s\S]*?<\/style>/gi, " ").replace(/<[^>]+>/g, " ");
+  check("UI gate: no raw code in visible dashboard text", !/function\s*\(|window\.|\+\s*esc\(|registerSection|\[object Object\]/.test(visibleText));
+  check("UI gate: no fixed-position notifications button", !dashHtml.includes("position:fixed;right:18px;top:14px"));
   const manifest = await fetch(BASE + "/manifest.webmanifest").then((r) => r.status).catch(() => 0);
   check("PWA manifest served", manifest === 200, "status " + manifest);
 

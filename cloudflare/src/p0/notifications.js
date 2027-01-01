@@ -521,15 +521,23 @@ function notifEnablePush() {
     link.href = "/manifest.webmanifest";
     document.head.appendChild(link);
   }
-  var btn = document.createElement("button");
-  btn.className = "btn-ghost btn-sm";
-  btn.textContent = "Notifications";
-  btn.style.cssText = "position:fixed;right:18px;top:14px;z-index:80";
-  btn.onclick = function () {
-    if (typeof token !== "undefined" && token) notifOpen();
-    else toast("Sign in to see notifications.", "error");
-  };
-  document.body.appendChild(btn);
+  // Notifications lives in the sidebar footer, in normal flow, so it can
+  // never float over section header actions at any viewport width.
+  function mountNotifButton() {
+    var foot = document.querySelector(".side-foot");
+    if (!foot || foot.querySelector(".notif-btn")) return;
+    var btn = document.createElement("button");
+    btn.className = "btn-ghost btn-sm notif-btn";
+    btn.textContent = "Notifications";
+    btn.style.cssText = "display:block;width:100%;margin:12px 0 4px;text-align:left";
+    btn.onclick = function () {
+      if (typeof token !== "undefined" && token) notifOpen();
+      else toast("Sign in to see notifications.", "error");
+    };
+    foot.insertBefore(btn, foot.firstChild);
+  }
+  mountNotifButton();
+  new MutationObserver(mountNotifButton).observe(document.body, { childList: true, subtree: true });
   if ("serviceWorker" in navigator) {
     navigator.serviceWorker.register("/sw.js").catch(function () {});
   }

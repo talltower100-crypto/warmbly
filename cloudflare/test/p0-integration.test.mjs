@@ -142,3 +142,16 @@ test("p0 integration: representative endpoints every milestone, no 500s", async 
   await worker.scheduled({}, env, {});
   await worker.queue({ messages: [{ body: { type: "unknown_p0" }, ack() {}, retry() {} }] }, env, {});
 });
+
+test("ui gate: no raw code in visible dashboard text", async () => {
+  const env = makeEnv();
+  const ui = await call(env, "GET", "/");
+  assert.equal(ui.status, 200);
+  const opens = (ui.text.match(/<script[\s>]/g) || []).length;
+  const closes = (ui.text.match(/<\/script>/g) || []).length;
+  assert.equal(opens, closes, "script tags balanced");
+  const visible = ui.text.replace(/<script[\s\S]*?<\/script>/gi, " ").replace(/<style[\s\S]*?<\/style>/gi, " ").replace(/<[^>]+>/g, " ");
+  for (const re of [/function\s*\(/, /window\./, /\+\s*esc\(/, /\+\s*table\(/, /registerSection/, /\[object Object\]/]) {
+    assert.ok(!re.test(visible), "visible code fragment " + re);
+  }
+});

@@ -69,7 +69,13 @@ export function createP0(deps) {
     async hook(name, env, ctx) {
       for (const m of modules) if (m.hooks && m.hooks[name]) await m.hooks[name](env, ctx);
     },
-    uiSnippets: () => modules.map((m) => m.ui || "").filter(Boolean).join("\n"),
+    uiSnippets: () => modules.map((m) => {
+      let ui = String(m.ui || "").trim();
+      if (!ui) return "";
+      if (!ui.startsWith("<script")) ui = "<script>\n" + ui;
+      if (!ui.endsWith("</" + "script>")) ui = ui + "\n</" + "script>";
+      return ui;
+    }).filter(Boolean).join("\n"),
     openapiEntries: () => modules.flatMap((m) => m.openapi || []),
   };
 }
