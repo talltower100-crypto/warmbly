@@ -1,0 +1,41 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "compatibility_date": "2025-12-01",
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_id": "a78cbbf8-81a6-4bc4-ae8c-b184fa310df9",
+      "database_name": "warmbly-db"
+    }
+  ],
+  "main": "src/index.js",
+  "name": "warmbly",
+  "observability": {
+    "enabled": true
+  },
+  "queues": {
+    "consumers": [
+      {
+        "max_batch_size": 10,
+        "max_batch_timeout": 5,
+        "queue": "warmbly-jobs"
+      }
+    ],
+    "producers": [
+      {
+        "binding": "JOBS",
+        "queue": "warmbly-jobs"
+      }
+    ]
+  },
+  "triggers": {
+    "crons": [
+      "*/5 * * * *"
+    ]
+  },
+  "vars": {
+    "APP_NAME": "Warmbly",
+    "TRANSPORT": "simulated"
+  },
+  "workers_dev": true
+}

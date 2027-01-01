@@ -1,0 +1,12 @@
+{
+  "description": "Warmbly — Cloudflare-native edition (Worker + D1 + Queues + Cron)",
+  "name": "warmbly-cloudflare",
+  "private": true,
+  "scripts": {
+    "build": "node --check src/index.js && node --check scripts/qa.mjs",
+    "deploy": "wrangler deploy",
+    "qa": "node scripts/qa.mjs"
+  },
+  "type": "module",
+  "version": "1.0.0"
+}

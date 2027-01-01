@@ -214,3 +214,14 @@ We prefer responsible disclosure and credit reporters in the release notes.
 ## License
 
 Apache License 2.0. Copyright 2026 Mindroot Ltd. See [LICENSE](./LICENSE).
+
+## Cloudflare edition (this fork)
+
+This fork adds a Cloudflare-native edition of Warmbly in
+[`cloudflare/`](cloudflare/): a single Worker (dashboard, REST API,
+campaign/warmup engines, tracking) backed by D1, Queues, and Cron
+Triggers, live at https://warmbly.talltower100.workers.dev. Transport is
+simulated until a mailbox provider is connected — no real email is sent.
+The upstream stack above is unchanged. See
+[`docs/CLOUDFLARE.md`](docs/CLOUDFLARE.md) for the architecture decision,
+upstream→Cloudflare mapping, parity matrix, and deploy/QA instructions.
