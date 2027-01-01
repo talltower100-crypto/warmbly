@@ -2,6 +2,7 @@
 // deny-by-default: a client sees only allowlisted pages and only campaigns
 // explicitly assigned in client_campaigns, in their own workspace only.
 import { failCode, requireRole, requireWrite } from "./shared.js";
+import { ensureMembership, avatarUrlFor, initialsFor } from "../account.js";
 
 export const CLIENT_PAGES = ["mailboxes", "lists", "campaigns", "unibox", "prospects", "analytics"];
 const PAGE_ALIASES = { inbox: "unibox", contacts: "lists", dashboard: "analytics", crm: "campaigns" };
@@ -221,9 +222,12 @@ export function createClients(deps) {
       await run(env, `UPDATE client_members SET user_id=?, status='active', invite_token_hash=NULL, updated_at=? WHERE id=?`,
         user.id, nowISO(), member.id);
       try { await run(env, `UPDATE users SET client_id=? WHERE id=?`, client.id, user.id); } catch {}
+      await ensureMembership(env, deps, user.id, workspaceId, "client");
+      try { await run(env, `UPDATE users SET active_org_id=? WHERE id=?`, workspaceId, user.id); } catch {}
       const campaigns = await all(env, `SELECT campaign_id FROM client_campaigns WHERE client_id=? AND org_id=?`, client.id, workspaceId);
       const token = deps.v2?.issueToken ? await deps.v2.issueToken(env, user) : null;
-      return json({ token, user: { id: user.id, email: user.email, role: "client", org_id: workspaceId },
+      return json({ token, user: { id: user.id, email: user.email, name: user.name || null, role: "client",
+          org_id: workspaceId, avatar_url: avatarUrlFor(user), initials: initialsFor(user.name, user.email) },
         client: presentClient(client), client_campaign_ids: campaigns.map((c) => c.campaign_id) });
     }
     return null;
@@ -333,6 +337,7 @@ export function createClients(deps) {
           workspaceId = uid();
           await run(env, `INSERT INTO organizations (id, name, created_at) VALUES (?,?,?)`, workspaceId, String(d.name).slice(0, 160), nowISO());
           try { await run(env, `UPDATE organizations SET agency_org_id=?, is_client_workspace=1 WHERE id=?`, orgId, workspaceId); } catch {}
+          if (auth.user_id) await ensureMembership(env, deps, auth.user_id, workspaceId, "owner");
           if (d.seed && deps.seedWorkspace) await deps.seedWorkspace(env, workspaceId, d.name).catch(() => {});
         }
         const level = ["full", "partial", "unibox_only"].includes(d.permission_level) ? d.permission_level : "partial";
