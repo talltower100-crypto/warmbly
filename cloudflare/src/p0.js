@@ -42,7 +42,8 @@ import { createTemplates } from "./p0/templates.js";
 import { createScoring } from "./p0/scoring.js";
 import { createBenchmarks } from "./p0/benchmarks.js";
 import { createPackaging } from "./p0/packaging.js";
-const MODULE_FACTORIES = [createPlatform, createCredits, createWebhooks2, createSecurity, createTags, createLeads, createLabels, createCopy, createSubsequences, createSafety, createMailboxControls, createTasksSteps, createDeliverability, createTrackingDomains, createGuardrails, createPlacement, createVerify, createInbox2, createReplyAgent, createNotifications, createCopilot, createEnrich, createAnalytics, createClients, createWorkspaces, createAliases, createMcp, createIntegrations2, createProvisioning, createLeadFinder, createPartnerApi, createDialer, createVisitors, createVoiceAgents, createEnterpriseIdentity, createLifecycle, createTemplates, createScoring, createBenchmarks, createPackaging];
+import { createSuppressionLists } from "./p0/suppression-lists.js";
+const MODULE_FACTORIES = [createPlatform, createCredits, createWebhooks2, createSecurity, createTags, createLeads, createLabels, createCopy, createSubsequences, createSafety, createMailboxControls, createTasksSteps, createDeliverability, createTrackingDomains, createGuardrails, createPlacement, createVerify, createInbox2, createReplyAgent, createNotifications, createCopilot, createEnrich, createAnalytics, createClients, createWorkspaces, createAliases, createMcp, createIntegrations2, createProvisioning, createLeadFinder, createPartnerApi, createDialer, createVisitors, createVoiceAgents, createEnterpriseIdentity, createLifecycle, createTemplates, createScoring, createBenchmarks, createPackaging, createSuppressionLists];
 export function registerP0(factory) { MODULE_FACTORIES.push(factory); }
 
 export function createP0(deps) {
