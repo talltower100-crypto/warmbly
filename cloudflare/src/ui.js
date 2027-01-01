@@ -1994,6 +1994,14 @@ function deleteHook(id) {
 }
 
 // ---------- Boot ----------
+window.__extraViews = {};
+window.registerSection = function (name, label, fn) {
+  window.__extraViews[name] = fn;
+  if (!NAV.some(function (n) { return n[0] === name; })) {
+    var idx = NAV.findIndex(function (n) { return n[0] === "settings"; });
+    NAV.splice(idx < 0 ? NAV.length : idx, 0, [name, label]);
+  }
+};
 function render() {
   if (!token) { renderLogin(); return; }
   var views = {
@@ -2001,6 +2009,7 @@ function render() {
     warmup: viewWarmup, inbox: viewInbox, crm: viewCRM, automations: viewAutomations,
     deliverability: viewDeliverability, settings: viewSettings
   };
+  Object.assign(views, window.__extraViews || {});
   (views[section] || viewDashboard)();
 }
 (function boot() {

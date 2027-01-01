@@ -47,3 +47,10 @@ npm run qa      # live QA against the deployed Worker (self-cleaning)
 
 Workers Builds: root directory `/cloudflare`, build `npm run build`,
 deploy `npx wrangler deploy`, branch `main`. Pushes to `main` auto-deploy.
+
+## P0 modules (v3)
+
+`src/p0/` holds the 28 competitor-parity modules (S1-S28), aggregated by
+`src/p0.js` with shared contracts in `src/p0/shared.js`. CLI in `cli/`,
+SDK in `sdk/`, n8n notes in `n8n/`. Tests: `npm test` includes
+`test/p0-*.test.mjs` plus a P0 integration smoke test.

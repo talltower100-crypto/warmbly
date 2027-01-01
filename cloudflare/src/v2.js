@@ -1236,5 +1236,7 @@ export function createV2(deps) {
   return { migrateV2, handlePublic, handleAuthed, processDueSends, launchCampaign,
     generateAllWarmup, processWarmupTasks, syncOneMailbox, testOneMailbox,
     hydrateStep, hydrateInbox, enforceLimit, emit, notifyIntegrations, cron, queueMessage,
-    mailboxCreds, saveMailboxCreds, decryptText };
+    mailboxCreds, saveMailboxCreds, decryptText, instanceSettings, orgSettings, putSettings,
+    isInstanceAdmin, transportCreds, deliverSend, warmupConversation, verifyWarmupTask,
+    maybeQuarantine, issueToken, PLANS };
 }

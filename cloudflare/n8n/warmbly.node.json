@@ -1,0 +1,38 @@
+{
+  "name": "warmbly",
+  "displayName": "Warmbly",
+  "description": "Cold email campaigns, warmup, unibox, leads, tags, labels and analytics via the Warmbly API",
+  "version": 1,
+  "credentials": [
+    {
+      "name": "warmblyApi",
+      "displayName": "Warmbly API",
+      "type": "headerAuth",
+      "headerName": "x-api-key",
+      "properties": [
+        { "name": "apiKey", "displayName": "API Key", "type": "string", "typeOptions": { "password": true } },
+        { "name": "baseUrl", "displayName": "Base URL", "type": "string",
+          "default": "https://warmbly.talltower100.workers.dev" }
+      ]
+    }
+  ],
+  "resources": [
+    { "name": "campaign", "displayName": "Campaign", "operations": ["list", "get", "create", "update", "delete", "launch", "pause", "resume", "duplicate"] },
+    { "name": "lead", "displayName": "Lead", "operations": ["list", "get", "create", "update", "delete", "import", "status", "unsubscribe", "verify"] },
+    { "name": "mailbox", "displayName": "Mailbox", "operations": ["list", "get", "test", "sync", "disconnect"] },
+    { "name": "inbox", "displayName": "Unibox", "operations": ["list", "get", "reply", "forward", "classify"] },
+    { "name": "tag", "displayName": "Tag", "operations": ["list", "create", "attach", "detach"] },
+    { "name": "label", "displayName": "Label", "operations": ["list", "create", "apply", "remove"] },
+    { "name": "webhook", "displayName": "Webhook", "operations": ["list", "create", "test", "delete"] },
+    { "name": "analytics", "displayName": "Analytics", "operations": ["overview", "campaigns", "daily", "replies"] },
+    { "name": "credits", "displayName": "Credits", "operations": ["balance", "ledger"] },
+    { "name": "send", "displayName": "Single Send", "operations": ["send", "verifyEmail", "dnsCheck"] }
+  ],
+  "trigger": {
+    "name": "warmblyTrigger",
+    "displayName": "Warmbly Trigger",
+    "description": "Starts a workflow on Warmbly webhook events (email.replied, lead.interested, lead.meeting_booked, email.bounced, ...)",
+    "events": ["email.sent", "email.opened", "email.clicked", "email.replied", "lead.interested",
+      "lead.meeting_booked", "email.bounced", "lead.unsubscribed", "campaign.completed"]
+  }
+}

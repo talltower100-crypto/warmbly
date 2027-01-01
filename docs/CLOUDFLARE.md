@@ -88,3 +88,56 @@ These are account-setup steps in Settings, not code limits:
   WebSocket against the deployed Worker, then deletes both workspaces.
   No real email is sent (test mailboxes are explicitly simulated; the SMTP
   check targets an unresolvable host).
+
+## P0 competitor parity (v3, slices S1-S28 + V-1)
+
+Built concurrently in `cloudflare/src/p0/` (28 modules, additive schema,
+coordinator-aggregated in `src/p0.js`) against the master competitor PRD
+(PlusVibe/Smartlead/Instantly/EmailBison) with approved defaults Q1-Q10.
+P2 catalog S29-S41 is not included.
+
+- **M1 Foundations (S1-S6):** API conventions (x-api-key/Bearer, key types
+  and abilities, cursor paging, rate limits, idempotency, background jobs,
+  `/api/authenticate`, `/api/openapi.json`, `/llms.txt`), tags/custom
+  variables/lead depth, AI labels with actions, shared credit ledger
+  (Option A pricing, debit-on-success, 402), webhook maturity (~35 events,
+  HMAC signing/rotation, delivery log, replay, auto-disable), account
+  security (TOTP/email 2FA, recovery codes, passkeys, login activity,
+  audit log, failed-sends log).
+- **M2 Campaign depth (S7-S11):** variants + auto-winner, spintax/Liquid
+  renderer, quality score, subsequences with all trigger types, campaign
+  safety guards + schedule profiles/folders, mailbox fleet controls +
+  warmup health score, manual task steps + follow-up/auto-follow-up.
+- **M3 Deliverability (S12-S16):** DNS vitals (SPF/DKIM/DMARC/MX), ESP/SEG
+  detection + routing, domain caps, blocklist depth, custom tracking
+  domains with verification guardrail + bot filtering, automation/recovery
+  rules, bounce taxonomy, content/DNSBL checks, inbox placement tests
+  (operator-supplied seeds, Q2), email verification with provider registry
+  (Q1) + shared bounce-risk.
+- **M4 Inbox + AI operator (S17-S20):** unibox threads/folders/drafts/
+  scheduled replies/notes/reminders/filter profiles/bulk jobs, AI Reply
+  Agent approval-first (Q8), notifications + PWA/Web Push, copilot/KB/
+  specialist agents + automations builder with confirmed actions.
+- **M5 Data + analytics (S21-S22):** prospect lists + enrichment waterfall
+  (website intel/AI columns ungated, provider keys gated), analytics depth
+  with daily aggregates + sending forecast simulation.
+- **M6 Agency/white-label (S23-S24):** client access deny-by-default with
+  per-client campaign isolation, white-label branding with verified-domain
+  guard (agency `client.` subdomain first, Q4), workspace groups/templates/
+  lifecycle/privacy center. V-1 EmailBison errata applied from live
+  sitemap/llms.txt/OpenAPI diff.
+- **M7 Developer parity (S25-S28):** competitor-shaped API aliases
+  (PlusVibe/Smartlead/Instantly/EmailBison, deduped, P2 excluded) targeting
+  >=300 operations, MCP server at `/mcp` (OAuth + token abilities, Q10)
+  targeting ~240 tools, CLI + SDK + n8n docs in `cloudflare/cli|sdk|n8n`,
+  integrations breadth (GoHighLevel, Calendly, Sheets, Clay, Salesforce,
+  Attio, Zoho, Insightly, EmailGuard, HeyReach/Aimfox/Expandi, Notion,
+  ClickUp, Cal.com, Intercom, video-personalization fields) with
+  mocked-fetch contract tests.
+
+Credential gates (code complete, activation is user setup): mailbox app
+password or Google/Microsoft OAuth app; Stripe keys/prices; Slack/HubSpot/
+Pipedrive and S28 connector tokens/OAuth apps; verification/enrichment
+provider keys; placement seed mailboxes; tracking/white-label DNS records;
+optional R2 enablement. No real email, charges or third-party writes happen
+without those credentials.

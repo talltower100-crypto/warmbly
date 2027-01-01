@@ -4,6 +4,7 @@
 // pool, follow-up sequences, billing, AI and integrations live in v2.js and
 // the slice modules; this file keeps the v1 API surface and dashboard shell.
 import { createV2, WorkspaceRoom } from "./v2.js";
+import { createP0 } from "./p0.js";
 import { UI_HTML } from "./ui.js";
 import { sendMessage } from "./transport/index.js";
 import { blobBackend, putBody } from "./blobs.js";
@@ -11,8 +12,18 @@ import { cancelPendingForContact } from "./sequence.js";
 
 export { WorkspaceRoom };
 
-const VERSION = "2.0.0";
+const VERSION = "3.0.0";
 let v2 = null;
+let p0 = null;
+function getP0() {
+  if (!p0) p0 = createP0({ all, one, run, uid, nowISO, today, json, fail, bodyJSON, logActivity,
+    encryptCredential, parseEncryptionKey, hashPassword, verifyPassword, signJWT, verifyJWT, signToken, verifyToken,
+    fireWebhooks, runAutomations, seedWorkspace, isEmail, domainOf, clampInt, sha256Hex, b64url, unb64,
+    dec, esc, rampFor, authenticate, v2: getV2(), version: VERSION,
+    dispatch: (req, env) => { const u = new URL(req.url); const sg = u.pathname.split("/").filter(Boolean).map((x) => { try { return decodeURIComponent(x); } catch { return x; } }); return handleAPI(req, env, u, sg); },
+    openapiEntries: () => getP0().openapiEntries() });
+  return p0;
+}
 function getV2() {
   if (!v2) v2 = createV2({ all, one, run, uid, nowISO, today, json, fail, bodyJSON, logActivity,
     encryptCredential, parseEncryptionKey, hashPassword, verifyPassword, signJWT, signToken, verifyToken,
@@ -180,6 +191,7 @@ async function migrate(env) {
   if (migrated) return;
   await env.DB.batch(TABLES.map((sql) => env.DB.prepare(sql)));
   await getV2().migrateV2(env);
+  await getP0().migrate(env);
   migrated = true;
 }
 async function logActivity(env, orgId, action, entityType, entityId, detail, actor = "system") {
@@ -187,7 +199,7 @@ async function logActivity(env, orgId, action, entityType, entityId, detail, act
 }
 
 // ---------- HTTP helpers ----------
-const CORS = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Methods": "GET,POST,PATCH,PUT,DELETE,OPTIONS", "Access-Control-Allow-Headers": "Authorization,Content-Type,X-Setup-Token" };
+const CORS = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Methods": "GET,POST,PATCH,PUT,DELETE,OPTIONS", "Access-Control-Allow-Headers": "Authorization,Content-Type,X-Setup-Token,X-Api-Key,Idempotency-Key" };
 function json(data, status = 200) {
   return new Response(JSON.stringify({ ok: status < 400, ...(status < 400 ? { data } : { error: data }) }), { status, headers: { "Content-Type": "application/json", ...CORS } });
 }
@@ -408,7 +420,7 @@ async function seedWorkspace(env, orgId, adminName) {
 // ---------- Auth ----------
 async function authenticate(req, env) {
   const header = req.headers.get("Authorization") || "";
-  const token = header.startsWith("Bearer ") ? header.slice(7).trim() : "";
+  const token = (header.startsWith("Bearer ") ? header.slice(7).trim() : "") || req.headers.get("x-api-key") || "";
   if (!token) return null;
   if (token.split(".").length === 3 && env.SESSION_SECRET) {
     const payload = await verifyJWT(token, env.SESSION_SECRET);
@@ -422,7 +434,11 @@ async function authenticate(req, env) {
   const key = await one(env, `SELECT * FROM api_keys WHERE key_hash=?`, hash);
   if (key) {
     await run(env, `UPDATE api_keys SET last_used_at=? WHERE id=?`, nowISO(), key.id);
-    return { org_id: key.org_id, user_id: key.user_id, via: "api_key", key_id: key.id };
+    let abilities = ["*"];
+    try { if (key.abilities) abilities = JSON.parse(key.abilities); } catch {}
+    return { org_id: key.org_id, user_id: key.user_id, via: "api_key", key_id: key.id,
+      role: key.role || "admin", access_level: key.access_level || "full", key_type: key.key_type || "workspace",
+      abilities, workspace_id: key.org_id };
   }
   return null;
 }
@@ -516,6 +532,8 @@ async function handleAPI(req, env, url, seg) {
   const method = req.method;
   const publicV2 = await getV2().handlePublic(req, env, url, seg);
   if (publicV2) return publicV2;
+  const publicP0 = await getP0().publicRoutes(req, env, url, seg);
+  if (publicP0) return publicP0;
   // Public / setup routes
   if (seg[1] === "auth" && seg[2] === "login" && method === "POST") {
     if (!env.SESSION_SECRET) return fail("Server is not configured: SESSION_SECRET is missing", 503);
@@ -548,6 +566,8 @@ async function handleAPI(req, env, url, seg) {
   const orgId = auth.org_id;
   const authedV2 = await getV2().handleAuthed(req, env, url, seg, auth);
   if (authedV2) return authedV2;
+  const authedP0 = await getP0().routes(req, env, url, seg, auth);
+  if (authedP0) return authedP0;
 
   if (seg[1] === "auth" && seg[2] === "me" && method === "GET") {
     const user = auth.user_id ? await one(env, `SELECT u.id, u.email, u.name, u.role, u.org_id, o.name AS org_name FROM users u JOIN organizations o ON o.id=u.org_id WHERE u.id=?`, auth.user_id) : null;
@@ -1121,8 +1141,12 @@ export default {
         }
         return await handleAPI(req, env, url, seg);
       }
+      const publicP0 = await getP0().publicRoutes(req, env, url, seg);
+      if (publicP0) return publicP0;
       if (req.method === "GET" || req.method === "HEAD") {
-        return new Response(UI_HTML, { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-cache" } });
+        const snippets = getP0().uiSnippets();
+        const html = snippets ? UI_HTML.replace("</body>", snippets + "\n</body>") : UI_HTML;
+        return new Response(html, { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-cache" } });
       }
       return fail("Not found", 404);
     } catch (e) {
@@ -1133,12 +1157,14 @@ export default {
   async scheduled(event, env, ctx) {
     await migrate(env);
     await getV2().cron(env);
+    await getP0().cron(env);
   },
   async queue(batch, env, ctx) {
     await migrate(env);
     for (const message of batch.messages) {
       try {
-        await getV2().queueMessage(env, message.body || {});
+        const handled = await getP0().queue(env, message.body || {});
+        if (!handled) await getV2().queueMessage(env, message.body || {});
         message.ack();
       } catch (e) {
         console.error("queue message failed", e);

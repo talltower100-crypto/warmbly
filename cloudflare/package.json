@@ -3,11 +3,11 @@
   "name": "warmbly-cloudflare",
   "private": true,
   "scripts": {
-    "build": "for f in src/*.js src/transport/*.js scripts/*.mjs; do node --check \"$f\" || exit 1; done && echo build-ok",
+    "build": "for f in src/*.js src/transport/*.js src/p0/*.js scripts/*.mjs cli/*.mjs sdk/*.mjs; do node --check \"$f\" || exit 1; done && echo build-ok",
     "deploy": "wrangler deploy",
     "qa": "node scripts/qa.mjs",
     "test": "node --test test/*.test.mjs"
   },
   "type": "module",
-  "version": "2.0.0"
+  "version": "3.0.0"
 }

@@ -53,7 +53,7 @@ async function main() {
   const health = await api("/health");
   check("health ok + live transport", health.status === 200 && health.data?.status === "ok" && health.data?.transport === "live", JSON.stringify(health.data));
   check("health bindings: kv/ai/realtime", health.data?.storage_backend === "kv" && health.data?.ai === true && health.data?.realtime === true);
-  check("health version 2.x", /^2\./.test(health.data?.version || ""));
+  check("health version 3.x", /^3\./.test(health.data?.version || ""));
   const ui = await api("/");
   check("dashboard served, no simulated-transport claim", ui.status === 200 && ui.text.includes("Warmbly") && !ui.text.includes("Simulated transport"));
 
@@ -221,6 +221,28 @@ async function main() {
     ws.onerror = () => { clearTimeout(timer); finishRt(false, "websocket error"); };
   });
   check("realtime presence + live event over WebSocket", rt.ok && rt.events.some((e) => e.type === "presence" || e.type === "hello"), rt.detail);
+
+  // ---- P0 (S1-S28) representative live checks ----
+  const p0gets = ["/api/authenticate","/api/openapi.json","/api/credits","/api/webhooks-v2/events","/api/security/login-activity","/api/audit-logs","/api/tags","/api/custom-variables","/api/leads","/api/labels","/api/deliverability/vitals","/api/tracking-domains","/api/blocklist","/api/placement/tests","/api/verify/tasks","/api/inbox2/threads","/api/reply-agent/rules","/api/notifications","/api/copilot/kb","/api/prospects/lists","/api/analytics/overview","/api/clients","/api/branding","/api/workspaces/groups","/api/developer/endpoint-count","/api/integrations2","/api/jobs","/api/failed-sends"];
+  let p0ok = 0; const p0bad = [];
+  for (const path of p0gets) { const r = await api(path, { token: tokenA }); if (r.status < 500) p0ok++; else p0bad.push(path + ":" + r.status); }
+  check("P0 endpoints live (" + p0ok + "/" + p0gets.length + ")", p0bad.length === 0, p0bad.join(","));
+  const epCount = await api("/api/developer/endpoint-count", { token: tokenA });
+  check("API operation count >=300", JSON.stringify(epCount.data || {}).match(/\d+/) && Math.max(...(JSON.stringify(epCount.data).match(/\d+/g) || [0]).map(Number)) >= 300, JSON.stringify(epCount.data).slice(0,200));
+  const mcpList = await api("/mcp", { method: "POST", token: tokenA, body: { jsonrpc: "2.0", id: 1, method: "tools/list", params: {} } });
+  const toolCount = mcpList.data?.result?.tools?.length || mcpList.data?.tools?.length || 0;
+  check("MCP tools/list >=180 tools", toolCount >= 180, "tools=" + toolCount + " status=" + mcpList.status);
+  const render = await api("/api/copy/render", { method: "POST", token: tokenA, body: { template: "Hi {{first_name|there}}", context: { first_name: "Sam" } } });
+  check("copy renderer live", render.status < 500 && JSON.stringify(render.data || {}).includes("Sam"), JSON.stringify(render.data).slice(0,160));
+  const tag = await api("/api/tags", { method: "POST", token: tokenA, body: { name: "QA Tag " + suffix, color: "#f97316" } });
+  check("tag create live", tag.status === 200 || tag.status === 201, "status " + tag.status);
+  const credits = await api("/api/credits", { token: tokenA });
+  check("credit ledger live", credits.status === 200, "status " + credits.status);
+  const llms = await fetch(BASE + "/llms.txt").then(async (r) => ({ status: r.status, text: await r.text() })).catch(() => ({ status: 0, text: "" }));
+  check("llms.txt served", llms.status === 200 && llms.text.length > 50, "status " + llms.status);
+  const manifest = await fetch(BASE + "/manifest.webmanifest").then((r) => r.status).catch(() => 0);
+  check("PWA manifest served", manifest === 200, "status " + manifest);
+
 
   // Stats reflect activity; seeded workspace untouched is parent's concern.
   const stats = await api("/api/stats/overview", { token: tokenA });
