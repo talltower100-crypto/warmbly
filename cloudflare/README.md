@@ -44,3 +44,5 @@ npm run qa      # WARMBLY_EMAIL=... WARMBLY_PASSWORD=... npm run qa
 
 Workers Builds: root directory `/cloudflare`, build `npm run build`,
 deploy `npx wrangler deploy`.
+
+Workers Builds: pushes to `main` auto-build (`npm run build`) and deploy (`npx wrangler deploy`) from `/cloudflare`.
