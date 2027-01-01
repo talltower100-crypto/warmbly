@@ -1211,7 +1211,8 @@ export function createV2(deps) {
     }
 
     // Mailbox transport actions
-    if (seg[1] === "mailboxes" && seg[2] && seg[3]) {
+    if (seg[1] === "mailboxes" && seg[2] && seg[3]
+        && !["oauth-queue", "import-csv", "import-retry", "oauth-admin-consent-url", "bulk", "fleet", "export.csv", "mx-check"].includes(seg[2])) {
       const mailbox = await one(env, `SELECT * FROM mailboxes WHERE id=? AND org_id=?`, seg[2], orgId);
       if (!mailbox) return fail("Mailbox not found", 404);
       if (seg[3] === "test" && method === "POST") {
