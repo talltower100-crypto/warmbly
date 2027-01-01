@@ -344,7 +344,8 @@ test("UI: Phase 2 surfaces present, Phase 2 scripts parse, no raw code visible",
   }
   for (const marker of [
     // Campaigns + sequence builder
-    "Campaign analytics summary", "Sequence builder", "Step 2 follow-up", "Step 3 follow-up",
+    "Campaign analytics summary", "Sequence builder", "Add another step", "no step limit",
+    "Spintax generator", "New subsequence",
     "Add follow-up step", "Step-level analytics", "Move up", "Move down", "Remove step",
     // Contacts / Prospects
     "Total contacts", "Prospect lists", "Email finder providers", "Verification",

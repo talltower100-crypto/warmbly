@@ -1699,45 +1699,76 @@ function exportCampaigns() {
   downloadCsv("campaigns.csv", rows);
 }
 
+function ncStepHtml(i) {
+  return '<div class="card nc-step" style="margin-bottom:12px">' +
+    '<div class="row"><span class="strong">Step ' + (i + 1) + (i === 0 ? " (first email)" : " (follow-up)") + '</span><span class="spacer"></span>' +
+    (i === 0 ? "" : '<button class="btn-danger btn-sm" onclick="this.closest(\\'.nc-step\\').remove();ncRenumber()">Remove step</button>') + "</div>" +
+    '<label>Subject</label><input class="nc-step-subject" type="text" placeholder="' + (i === 0 ? "Quick idea for {{company}}" : "Following up") + '">' +
+    '<label>Body</label><textarea class="nc-step-body" rows="4" placeholder="Hi {{first_name}}, ..."></textarea>' +
+    (i === 0 ? "" : '<label>Wait after previous step (days)</label><input class="nc-step-delay" type="number" min="0" value="3">') +
+    "</div>";
+}
+function ncRenumber() {
+  document.querySelectorAll(".nc-step").forEach(function (card, i) {
+    var label = card.querySelector(".strong");
+    if (label) label.textContent = "Step " + (i + 1) + (i === 0 ? " (first email)" : " (follow-up)");
+  });
+}
+function ncAddStep() {
+  var wrap = el("nc-steps");
+  wrap.insertAdjacentHTML("beforeend", ncStepHtml(wrap.querySelectorAll(".nc-step").length));
+}
 function newCampaign() {
-  openForm("New campaign", [
-    { name: "name", label: "Campaign name", placeholder: "Agency Growth Outreach" },
-    { name: "list_id", label: "Contact list", type: "select", options: window._lists.map(function (l) { return [l.id, l.name + " (" + (l.contact_count || 0) + " contacts)"]; }) },
-    { name: "daily_cap", label: "Daily cap per mailbox", type: "number", value: "50" },
-    { name: "spacing_minutes", label: "Spacing between sends (minutes)", type: "number", value: "10" },
-    { name: "send_window_start", label: "Sending window starts", type: "time", value: "09:00" },
-    { name: "send_window_end", label: "Sending window ends", type: "time", value: "17:00" },
-    { name: "timezone", label: "Timezone", type: "select", options: timezoneOptions(), value: detectedTimezone() },
-    { name: "subject", label: "Step 1 subject", placeholder: "Quick idea for {{company}}" },
-    { name: "body", label: "Step 1 body", type: "textarea", placeholder: "Hi {{first_name}}, …" },
-    { name: "step2_subject", label: "Step 2 follow-up subject (optional)", placeholder: "Following up" },
-    { name: "step2_body", label: "Step 2 body (optional)", type: "textarea", rows: 3, placeholder: "Hi {{first_name}}, floating this back up." },
-    { name: "step2_delay_days", label: "Wait before Step 2 (days)", type: "number", value: "3" },
-    { name: "step3_subject", label: "Step 3 follow-up subject (optional)", placeholder: "Last note from me" },
-    { name: "step3_body", label: "Step 3 body (optional)", type: "textarea", rows: 3, placeholder: "Hi {{first_name}}, should I close the loop?" },
-    { name: "step3_delay_days", label: "Wait before Step 3 (days)", type: "number", value: "4" }
-  ], function (d) {
-    var payload = {
-      name: d.name, list_id: d.list_id, daily_cap: d.daily_cap, spacing_minutes: d.spacing_minutes,
-      send_window_start: d.send_window_start, send_window_end: d.send_window_end, timezone: d.timezone,
-      mailbox_ids: window._mailboxes.slice(0, 2).map(function (m) { return m.id; })
-    };
-    return api("/api/campaigns", { method: "POST", body: payload }).then(function (c) {
-      var steps = [];
-      if (d.subject && d.body) steps.push({ subject: d.subject, body: d.body, delay_days: 0, delay_minutes: 0 });
-      if (d.step2_subject && d.step2_body) steps.push({ subject: d.step2_subject, body: d.step2_body, delay_days: Math.max(0, Number(d.step2_delay_days) || 0), delay_minutes: 0 });
-      if (d.step3_subject && d.step3_body) steps.push({ subject: d.step3_subject, body: d.step3_body, delay_days: Math.max(0, Number(d.step3_delay_days) || 0), delay_minutes: 0 });
-      var chain = Promise.resolve();
-      steps.forEach(function (step) {
-        chain = chain.then(function () {
-          return api("/api/campaigns/" + c.id + "/steps", { method: "POST", body: step });
-        });
+  var listOptions = window._lists.map(function (l) {
+    return '<option value="' + esc(l.id) + '">' + esc(l.name + " (" + (l.contact_count || 0) + " contacts)") + "</option>";
+  }).join("");
+  var tzOptions = timezoneOptions().map(function (o) {
+    return '<option value="' + esc(o[0]) + '"' + (o[0] === detectedTimezone() ? " selected" : "") + ">" + esc(o[1]) + "</option>";
+  }).join("");
+  openModal("New campaign",
+    '<label>Campaign name</label><input id="nc-name" type="text" placeholder="Agency Growth Outreach">' +
+    '<label>Contact list</label><select id="nc-list">' + listOptions + "</select>" +
+    '<label>Daily cap per mailbox</label><input id="nc-cap" type="number" value="50">' +
+    '<label>Spacing between sends (minutes)</label><input id="nc-spacing" type="number" value="10">' +
+    '<label>Sending window starts</label><input id="nc-start" type="time" value="09:00">' +
+    '<label>Sending window ends</label><input id="nc-end" type="time" value="17:00">' +
+    '<label>Timezone</label><select id="nc-tz">' + tzOptions + "</select>" +
+    '<h3 style="margin:18px 0 10px">Sequence steps</h3><div id="nc-steps">' + ncStepHtml(0) + ncStepHtml(1) + "</div>" +
+    '<div class="row"><button class="btn-ghost" onclick="ncAddStep()">Add another step</button>' +
+    '<span class="muted">Add as many steps as you want. There is no step limit.</span></div>' +
+    '<div class="row" style="margin-top:18px"><button class="btn" onclick="ncSubmit()">Create campaign</button>' +
+    '<button class="btn-ghost" onclick="closeForm()">Cancel</button></div>', true);
+}
+function ncSubmit() {
+  var steps = [];
+  document.querySelectorAll(".nc-step").forEach(function (card, i) {
+    var subject = card.querySelector(".nc-step-subject").value.trim();
+    var body = card.querySelector(".nc-step-body").value.trim();
+    var delayEl = card.querySelector(".nc-step-delay");
+    if (subject && body) steps.push({ subject: subject, body: body,
+      delay_days: i === 0 ? 0 : Math.max(0, Number(delayEl ? delayEl.value : 0) || 0), delay_minutes: 0 });
+  });
+  if (!val("nc-name")) { formError(new Error("Give the campaign a name.")); return; }
+  if (!steps.length) { formError(new Error("Step 1 needs a subject and a body.")); return; }
+  var payload = {
+    name: val("nc-name"), list_id: val("nc-list"),
+    daily_cap: Number(val("nc-cap")) || 50, spacing_minutes: Number(val("nc-spacing")) || 0,
+    send_window_start: val("nc-start") || "09:00", send_window_end: val("nc-end") || "17:00",
+    timezone: val("nc-tz"), mailbox_ids: window._mailboxes.slice(0, 2).map(function (m) { return m.id; })
+  };
+  api("/api/campaigns", { method: "POST", body: payload }).then(function (c) {
+    var chain = Promise.resolve();
+    steps.forEach(function (step) {
+      chain = chain.then(function () {
+        return api("/api/campaigns/" + c.id + "/steps", { method: "POST", body: step });
       });
-      return chain.then(function () { return steps.length; });
-    }).then(function (stepCount) {
-      toast("Campaign created with " + stepCount + (stepCount === 1 ? " step." : " steps.") + " Open Steps to edit the sequence or add more follow-ups.", "success");
     });
-  }, "Create campaign");
+    return chain.then(function () { return c; });
+  }).then(function () {
+    toast("Campaign created with " + steps.length + (steps.length === 1 ? " step." : " steps.") +
+      " Open Steps to edit the sequence or add more follow-ups.", "success");
+    closeForm(); render();
+  }).catch(formError);
 }
 function addStep(id) {
   var campaign = window._campaigns.filter(function (c) { return String(c.id) === String(id); })[0];
@@ -1916,7 +1947,9 @@ function viewSteps(id) {
       + (cards || emptyState("No steps yet", "Add Step 1 to start the sequence, then add follow-up steps with a wait between each one.", ""))
       + '<div class="row" style="margin:16px 0"><button class="btn" onclick="addFollowUpStep(' + q(id) + ')">Add follow-up step</button>'
       + '<button class="btn-ghost" onclick="addStep(' + q(id) + ')">Add step with subject ideas</button>'
-      + '<button class="btn-ghost" onclick="aiSequenceFor(' + q(id) + ')">Generate sequence with AI</button></div>'
+      + '<button class="btn-ghost" onclick="aiSequenceFor(' + q(id) + ')">Generate sequence with AI</button>'
+      + '<button class="btn-ghost" onclick="ctSpintax(' + q(id) + ')">Spintax generator</button>'
+      + '<button class="btn-ghost" onclick="ctSubsequences(' + q(id) + ')">Subsequences</button></div>'
       + "<h2>Step-level analytics</h2>"
       + (analyticsRows.length ? table(["Step", "Wait", "Sent", "Queued", "Cancelled", "Bounced or failed"], analyticsRows)
           : '<p class="muted">Analytics appear per step once the campaign starts sending.</p>')

@@ -219,7 +219,7 @@ export function createSubsequences(deps) {
     const steps = Array.isArray(b.steps) && b.steps.length ? b.steps : null;
     if (steps) {
       let order = 1;
-      for (const s of steps.slice(0, 20)) {
+      for (const s of steps) {
         await run(env, `INSERT INTO campaign_steps (id, org_id, campaign_id, step_order, subject, body, delay_days, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?)`,
           uid(), orgId, childId, order++, String(s.subject || "Following up").slice(0, 300),
           String(s.body || ""), Math.max(0, Number(s.delay_days) || 0), t, t);
@@ -270,7 +270,11 @@ export function createSubsequences(deps) {
     if (!rule) return failCode("Subsequence not found.", 404, "not_found");
     const childId = rule.subsequence_campaign_id;
 
-    if (!seg[5] && method === "GET") return json(await ruleView(env, rule));
+    if (!seg[5] && method === "GET") {
+      const view = await ruleView(env, rule);
+      view.steps = await all(env, `SELECT * FROM campaign_steps WHERE org_id=? AND campaign_id=? ORDER BY step_order ASC`, orgId, childId);
+      return json(view);
+    }
     if (!seg[5] && (method === "PATCH" || method === "PUT")) {
       const b = await bodyJSON(req);
       if (b.trigger_type && !TRIGGER_TYPES.includes(b.trigger_type)) {
@@ -283,7 +287,30 @@ export function createSubsequences(deps) {
         JSON.stringify(b.settings ?? parseJSON(rule.settings)),
         b.is_active != null ? (b.is_active ? 1 : 0) : rule.is_active, nowISO(), rule.id, orgId);
       if (b.name) await run(env, `UPDATE campaigns SET name=?, updated_at=? WHERE id=? AND org_id=?`, String(b.name).slice(0, 160), nowISO(), childId, orgId);
-      return json(await ruleView(env, await one(env, `SELECT * FROM subsequence_rules WHERE id=?`, rule.id)));
+      if (Array.isArray(b.steps)) {
+        // Replace the step list by id diff so scheduled sends keep their
+        // step references where the step survives. No step-count cap.
+        const existing = await all(env, `SELECT id FROM campaign_steps WHERE org_id=? AND campaign_id=?`, orgId, childId);
+        const keep = new Set(b.steps.map((s) => s.id).filter(Boolean));
+        for (const row of existing) {
+          if (!keep.has(row.id)) await run(env, `DELETE FROM campaign_steps WHERE id=? AND org_id=?`, row.id, orgId);
+        }
+        let order = 1;
+        for (const s of b.steps) {
+          if (s.id && existing.some((r) => r.id === s.id)) {
+            await run(env, `UPDATE campaign_steps SET step_order=?, subject=?, body=?, delay_days=?, updated_at=? WHERE id=? AND org_id=?`,
+              order++, String(s.subject || "Following up").slice(0, 300), String(s.body || ""),
+              Math.max(0, Number(s.delay_days) || 0), nowISO(), s.id, orgId);
+          } else {
+            await run(env, `INSERT INTO campaign_steps (id, org_id, campaign_id, step_order, subject, body, delay_days, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?)`,
+              uid(), orgId, childId, order++, String(s.subject || "Following up").slice(0, 300),
+              String(s.body || ""), Math.max(0, Number(s.delay_days) || 0), nowISO(), nowISO());
+          }
+        }
+      }
+      const view = await ruleView(env, await one(env, `SELECT * FROM subsequence_rules WHERE id=?`, rule.id));
+      view.steps = await all(env, `SELECT * FROM campaign_steps WHERE org_id=? AND campaign_id=? ORDER BY step_order ASC`, orgId, childId);
+      return json(view);
     }
     if (!seg[5] && method === "DELETE") {
       const b = await bodyJSON(req).catch(() => ({}));

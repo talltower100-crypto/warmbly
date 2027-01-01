@@ -407,7 +407,7 @@ function builtinSequence({ product, audience, goal, steps }) {
 
 // Multi-step outreach sequence with {{first_name}} / {{company}} placeholders.
 export async function generateSequence(env, { product, audience, goal, steps = 3 } = {}, opts = {}) {
-  const count = Math.min(10, Math.max(1, parseInt(steps, 10) || 3));
+  const count = Math.min(50, Math.max(1, parseInt(steps, 10) || 3));
   const result = await aiComplete(env, {
     system: "You write concise, human cold outreach email sequences. Reply with JSON only.",
     prompt:

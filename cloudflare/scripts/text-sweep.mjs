@@ -6,6 +6,7 @@
 // workspace is deleted afterwards; no email is sent.
 // Usage: WARMBLY_URL=... CHROME_BIN=/path/to/chrome node scripts/text-sweep.mjs
 import { spawn } from "node:child_process";
+import { createServer } from "node:http";
 import { existsSync } from "node:fs";
 
 const BASE = (process.env.WARMBLY_URL || "https://warmbly.talltower100.workers.dev").replace(/\/$/, "");
@@ -49,8 +50,35 @@ if (list.data?.id) {
     name: "Sweep campaign with a long descriptive name " + suffix, list_id: list.data.id } });
 }
 
+// Serve the live HTML from localhost and proxy /api to the live Worker:
+// headless Chrome in some sandboxes cannot use the egress proxy, while
+// Node fetch can. The page, CSS and data are the real deployed ones.
+const appPort = 9400 + Math.floor(Math.random() * 300);
+const appServer = createServer(async (req, res) => {
+  try {
+    if (req.url.startsWith("/api/") || req.url === "/health") {
+      const chunks = [];
+      for await (const c of req) chunks.push(c);
+      const upstream = await fetch(BASE + req.url, {
+        method: req.method,
+        headers: { "Content-Type": "application/json",
+          ...(req.headers.authorization ? { Authorization: req.headers.authorization } : {}) },
+        body: ["GET", "HEAD"].includes(req.method) ? undefined : Buffer.concat(chunks),
+      });
+      res.writeHead(upstream.status, { "Content-Type": upstream.headers.get("content-type") || "application/json" });
+      res.end(Buffer.from(await upstream.arrayBuffer()));
+      return;
+    }
+    res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+    res.end(html);
+  } catch (e) {
+    res.writeHead(502); res.end(String(e && e.message || e));
+  }
+});
+await new Promise((r) => appServer.listen(appPort, "127.0.0.1", r));
+const APP = `http://127.0.0.1:${appPort}`;
 const port = 9300 + Math.floor(Math.random() * 400);
-const chrome = spawn(CHROME, ["--headless=new", "--no-sandbox", "--disable-gpu",
+const chrome = spawn(CHROME, ["--headless=new", "--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage", "--no-proxy-server",
   `--remote-debugging-port=${port}`, "--remote-debugging-address=127.0.0.1",
   "--user-data-dir=/tmp/warmbly-sweep-" + suffix, "about:blank"], { stdio: "ignore" });
 
@@ -86,10 +114,10 @@ try {
   };
   await send("Page.enable");
   await send("Runtime.enable");
-  await send("Page.navigate", { url: BASE + "/" });
+  await send("Page.navigate", { url: APP + "/" });
   for (let i = 0; i < 50; i++) {
     const href = await evaluate("location.href").catch(() => "");
-    if (href.startsWith(BASE)) break;
+    if (href.startsWith(APP)) break;
     await sleep(200);
   }
   await sleep(1200);
@@ -141,6 +169,7 @@ try {
   ws.close();
 } finally {
   chrome.kill();
+  appServer.close();
   await api("/api/workspace", { method: "DELETE", token, body: { confirm: "DELETE" } }).catch(() => {});
 }
 

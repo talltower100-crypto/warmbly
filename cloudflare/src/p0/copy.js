@@ -210,6 +210,74 @@ function parseIfBlock(str, from, firstCond) {
   return { branches, end: str.length };
 }
 
+// Parse a balanced {a|b|{c|d}} spintax group at index i. Returns
+// {options, end} with top-level options, or null when the brace group is
+// not spintax (no top-level pipe, unbalanced, or a {{variable}}).
+export function parseSpintax(str, i) {
+  const s = String(str ?? "");
+  if (s[i] !== "{" || s[i + 1] === "{" || s[i + 1] === "%") return null;
+  let depth = 0;
+  const options = [];
+  let cur = "";
+  for (let j = i; j < s.length; j++) {
+    const ch = s[j];
+    if (ch === "{") { depth++; if (depth > 1) cur += ch; continue; }
+    if (ch === "}") {
+      depth--;
+      if (depth === 0) {
+        options.push(cur);
+        return options.length > 1 ? { options: options.map((o) => o.trim()), end: j + 1 } : null;
+      }
+      cur += ch; continue;
+    }
+    if (ch === "|" && depth === 1) { options.push(cur); cur = ""; continue; }
+    cur += ch;
+  }
+  return null;
+}
+// Validate spintax braces: every {a|b} group balanced, no empty options.
+// {{variables}} are ignored. Returns an error string or null.
+export function validateSpintax(text) {
+  const s = String(text ?? "").replace(/\{\{[\s\S]*?\}\}/g, "");
+  let depth = 0;
+  for (let i = 0; i < s.length; i++) {
+    if (s[i] === "{") {
+      const spin = parseSpintax(s, i);
+      if (spin) {
+        if (spin.options.some((o) => !o)) return "Spintax has an empty option. Remove the extra | or add words between the pipes.";
+        i = spin.end - 1;
+        continue;
+      }
+      depth++;
+    } else if (s[i] === "}") {
+      depth--;
+      if (depth < 0) return "Spintax has a closing } with no matching {. Check your braces.";
+    }
+  }
+  if (depth > 0) return "Spintax is missing a closing }. Every { needs a matching }.";
+  return null;
+}
+// Expand spintax only (variables untouched), seeded per recipient so a
+// lead sees one stable rotation. Nested groups expand recursively.
+export function expandSpintax(text, seed = "default") {
+  const s = String(text ?? "");
+  let out = "", i = 0, counter = 0;
+  while (i < s.length) {
+    const expr = s.slice(i).match(/^\{\{[\s\S]*?\}\}/);
+    if (expr) { out += expr[0]; i += expr[0].length; continue; }
+    if (s[i] === "{") {
+      const spin = parseSpintax(s, i);
+      if (spin) {
+        out += expandSpintax(seededPick(spin.options, seed, "spin" + (counter++)), seed + ":" + counter);
+        i = spin.end;
+        continue;
+      }
+    }
+    out += s[i]; i++;
+  }
+  return out;
+}
+
 function renderString(str, state) {
   const s = String(str ?? "");
   let out = "", i = 0;
@@ -240,13 +308,14 @@ function renderString(str, state) {
       i += expr[0].length;
       continue;
     }
-    const spin = rest.match(/^\{([^{}|]+(?:\|[^{}|]+)+)\}/);
-    if (spin) {
-      const options = spin[1].split("|").map((o) => o.trim());
-      const chosen = seededPick(options, state.seed, "spin" + (state.counter++));
-      out += renderString(chosen, state);
-      i += spin[0].length;
-      continue;
+    if (s[i] === "{") {
+      const spin = parseSpintax(s, i);
+      if (spin) {
+        const chosen = seededPick(spin.options, state.seed, "spin" + (state.counter++));
+        out += renderString(chosen, state);
+        i = spin.end;
+        continue;
+      }
     }
     out += s[i];
     i++;
@@ -553,7 +622,7 @@ export function createCopy(deps) {
         const b = await bodyJSON(req);
         const kind = seg[3];
         if (kind === "sequence") {
-          const steps = Math.min(6, Math.max(1, parseInt(b.steps, 10) || 3));
+          const steps = Math.min(50, Math.max(1, parseInt(b.steps, 10) || 3));
           const offer = String(b.offer || b.product || "our platform").slice(0, 300);
           const audience = String(b.audience || "operations leaders").slice(0, 200);
           const fallback = Array.from({ length: steps }, (_, i) => ({
@@ -583,6 +652,8 @@ export function createCopy(deps) {
         if (kind === "spintax") {
           const original = String(b.body || b.text || "").slice(0, 6000);
           if (!original) return failCode("Provide the copy to vary.", 400, "missing_body");
+          const spinError = validateSpintax(original);
+          if (spinError) return failCode(spinError, 400, "invalid_spintax");
           const fallback = original
             .replace(/\bHi\b/, "{Hi|Hello|Hey}")
             .replace(/\bquick\b/i, "{quick|brief|short}")
@@ -766,7 +837,8 @@ registerSection("campaign-tools", "Campaign Tools", function () {
     var rows = (campaigns || []).map(function (c) {
       return "<tr><td>" + esc(c.name) + "</td><td>" + statusBadge(c.status) + "</td>" +
         '<td><button class="btn-ghost" onclick="ctAnalytics(' + q(c.id) + ')">Step analytics</button> ' +
-        '<button class="btn-ghost" onclick="ctSubsequences(' + q(c.id) + ')">Subsequences</button></td></tr>';
+        '<button class="btn-ghost" onclick="ctSubsequences(' + q(c.id) + ')">Subsequences</button> ' +
+        '<button class="btn-ghost" onclick="ctSpintax(' + q(c.id) + ')">Spintax generator</button></td></tr>';
     });
     shell(head("Campaign Tools", "Variants, copy quality, previews and subsequence activity for your campaigns.",
       '<button class="btn" onclick="ctQuality()">Check copy quality</button> <button class="btn-ghost" onclick="ctPreview()">Preview copy</button>') +
@@ -816,15 +888,242 @@ function ctAnalytics(id) {
     showResult("Step analytics", table(["Step", "Subject", "Sent", "Opened", "Clicked", "Variants"], rows));
   }).catch(function (e) { toast(e.message || e, "error"); });
 }
+var CT_TRIGGERS = [
+  ["label", "When a lead gets a label"],
+  ["any_reply", "When a lead replies"],
+  ["reply_except_ooo", "When a lead replies (not out of office)"],
+  ["reply_contains", "When a reply contains words"],
+  ["activity_click", "When a lead clicks a link"],
+  ["completed_no_reply", "When the sequence finishes with no reply"],
+  ["no_reply_days", "When there is no reply after some days"]
+];
+function ctTriggerLabel(t) {
+  var found = CT_TRIGGERS.filter(function (x) { return x[0] === t; })[0];
+  return found ? found[1] : String(t || "").replace(/_/g, " ");
+}
 function ctSubsequences(id) {
+  window._ctCampaignId = id;
   api("/api/campaigns/" + id + "/subsequences").then(function (list) {
     var rows = (list || []).map(function (s) {
-      return "<tr><td>" + esc(s.name) + "</td><td>" + esc(String(s.trigger_type || "").replace(/_/g, " ")) +
-        "</td><td>" + statusBadge(s.status) + "</td><td>" + esc(s.enrolled_count || 0) + " leads</td></tr>";
+      var subId = s.subsequence_campaign_id;
+      return "<tr><td>" + esc(s.name) + "</td><td>" + esc(ctTriggerLabel(s.trigger_type)) +
+        "</td><td>" + statusBadge(s.status) + "</td><td>" + esc(s.enrolled_count || 0) + " leads</td>" +
+        '<td><div class="row-tight">' +
+        '<button class="btn-ghost btn-sm" onclick="ctEditSubsequence(' + q(id) + "," + q(subId) + ')">Edit</button>' +
+        (s.status === "paused"
+          ? '<button class="btn-ghost btn-sm" onclick="ctSubseqAction(' + q(id) + "," + q(subId) + "," + q("resume") + ')">Resume</button>'
+          : '<button class="btn-ghost btn-sm" onclick="ctSubseqAction(' + q(id) + "," + q(subId) + "," + q("pause") + ')">Pause</button>') +
+        '<button class="btn-ghost btn-sm" onclick="ctSubseqAction(' + q(id) + "," + q(subId) + "," + q("duplicate") + ')">Duplicate</button>' +
+        '<button class="btn-danger btn-sm" onclick="ctDeleteSubsequence(' + q(id) + "," + q(subId) + "," + q(s.name) + ')">Delete</button>' +
+        "</div></td></tr>";
     });
-    showResult("Subsequences", table(["Name", "Trigger", "Status", "Enrolled"], rows));
+    openModal("Subsequences",
+      '<p class="sub" style="margin-bottom:14px">Subsequences are follow-up sequences that start automatically when a lead hits a trigger, such as a reply, a label, or a click. Add as many steps as you want.</p>' +
+      (rows.length ? table(["Name", "Trigger", "Status", "Enrolled", "Actions"], rows)
+        : '<p class="muted">No subsequences yet for this campaign.</p>') +
+      '<div class="row" style="margin-top:16px"><button class="btn" onclick="ctNewSubsequence(' + q(id) + ')">New subsequence</button>' +
+      '<button class="btn-ghost" onclick="closeForm()">Close</button></div>', true);
   }).catch(function (e) { toast(e.message || e, "error"); });
 }
+function ctSubseqAction(campaignId, subId, action) {
+  api("/api/campaigns/" + campaignId + "/subsequences/" + subId + "/" + action, { method: "POST", body: {} })
+    .then(function () { toast("Subsequence " + action + " done.", "success"); ctSubsequences(campaignId); })
+    .catch(function (e) { toast(e.message || e, "error"); });
+}
+function ctDeleteSubsequence(campaignId, subId, name) {
+  confirmModal("Delete subsequence?", "Delete " + name + "? Its steps are removed and queued sends are cancelled. Enrolled leads stop receiving it.", "Delete subsequence", function () {
+    return api("/api/campaigns/" + campaignId + "/subsequences/" + subId, { method: "DELETE", body: {} })
+      .then(function () { toast("Subsequence deleted.", "success"); ctSubsequences(campaignId); });
+  });
+}
+function ctSubseqStepHtml(step, i) {
+  step = step || {};
+  return '<div class="card ct-subseq-step" data-step-id="' + esc(step.id || "") + '" style="margin-bottom:12px">' +
+    '<div class="row"><span class="strong">Step ' + (i + 1) + '</span><span class="spacer"></span>' +
+    '<button class="btn-danger btn-sm" onclick="this.closest(\\'.ct-subseq-step\\').remove();ctRenumberSubseqSteps()">Remove step</button></div>' +
+    '<label>Subject</label><input class="ct-step-subject" type="text" value="' + esc(step.subject || "") + '" placeholder="Following up">' +
+    '<label>Body</label><textarea class="ct-step-body" rows="4" placeholder="Hi {{first_name}}, ...">' + esc(step.body || "") + "</textarea>" +
+    '<label>Wait before this step (days)</label><input class="ct-step-delay" type="number" min="0" value="' + esc(step.delay_days || 0) + '"></div>';
+}
+function ctRenumberSubseqSteps() {
+  document.querySelectorAll(".ct-subseq-step").forEach(function (card, i) {
+    var label = card.querySelector(".strong");
+    if (label) label.textContent = "Step " + (i + 1);
+  });
+}
+function ctAddSubseqStep() {
+  var wrap = el("ct-subseq-steps");
+  var i = wrap.querySelectorAll(".ct-subseq-step").length;
+  wrap.insertAdjacentHTML("beforeend", ctSubseqStepHtml({ delay_days: i === 0 ? 0 : 3 }, i));
+}
+function ctSubseqForm(campaignId, existing) {
+  existing = existing || {};
+  var cfg = existing.config || {};
+  var steps = existing.steps && existing.steps.length ? existing.steps
+    : [{ subject: "Following up", body: "Hi {{first_name}}, following up on my last note.", delay_days: 0 }];
+  var triggerOptions = CT_TRIGGERS.map(function (t) {
+    return '<option value="' + t[0] + '"' + (existing.trigger_type === t[0] ? " selected" : "") + ">" + esc(t[1]) + "</option>";
+  }).join("");
+  openModal(existing.subsequence_campaign_id ? "Edit subsequence" : "New subsequence",
+    '<label>Name</label><input id="ct-sub-name" type="text" value="' + esc(existing.name || "") + '" placeholder="Interested reply follow-up">' +
+    '<label>Trigger</label><select id="ct-sub-trigger">' + triggerOptions + "</select>" +
+    '<label>Label name (for the label trigger)</label><input id="ct-sub-label" type="text" value="' + esc(cfg.label || (cfg.labels || [])[0] || "") + '" placeholder="interested">' +
+    '<label>Reply contains (comma separated, for the reply-contains trigger)</label><input id="ct-sub-contains" type="text" value="' + esc((cfg.contains || []).join(", ")) + '" placeholder="pricing, demo, call">' +
+    '<label>Days with no reply (for the no-reply trigger)</label><input id="ct-sub-days" type="number" min="1" value="' + esc(cfg.days || 3) + '">' +
+    '<label>Wait before Step 1 after the trigger (days)</label><input id="ct-sub-wait" type="number" min="0" value="' + esc(existing.first_wait_days || 0) + '">' +
+    '<h3 style="margin:18px 0 10px">Steps</h3><div id="ct-subseq-steps">' +
+    steps.map(function (s, i) { return ctSubseqStepHtml(s, i); }).join("") + "</div>" +
+    '<div class="row"><button class="btn-ghost" onclick="ctAddSubseqStep()">Add another step</button>' +
+    '<span class="muted">Add as many steps as you want. Sending stops on reply, bounce, unsubscribe, block, or suppression.</span></div>' +
+    '<div class="row" style="margin-top:18px"><button class="btn" onclick="ctSaveSubsequence(' + q(campaignId) + "," + q(existing.subsequence_campaign_id || "") + ')">Save subsequence</button>' +
+    '<button class="btn-ghost" onclick="ctSubsequences(' + q(campaignId) + ')">Back</button></div>', true);
+}
+function ctNewSubsequence(campaignId) { ctSubseqForm(campaignId, null); }
+function ctEditSubsequence(campaignId, subId) {
+  api("/api/campaigns/" + campaignId + "/subsequences/" + subId)
+    .then(function (s) { ctSubseqForm(campaignId, s); })
+    .catch(function (e) { toast(e.message || e, "error"); });
+}
+function ctSaveSubsequence(campaignId, subId) {
+  var steps = [];
+  document.querySelectorAll(".ct-subseq-step").forEach(function (card) {
+    steps.push({
+      id: card.getAttribute("data-step-id") || undefined,
+      subject: card.querySelector(".ct-step-subject").value.trim(),
+      body: card.querySelector(".ct-step-body").value.trim(),
+      delay_days: Math.max(0, Number(card.querySelector(".ct-step-delay").value) || 0)
+    });
+  });
+  if (!steps.length || steps.some(function (s) { return !s.subject || !s.body; })) {
+    formError(new Error("Every step needs a subject and a body.")); return;
+  }
+  var trigger = val("ct-sub-trigger");
+  var config = {};
+  if (trigger === "label") config.label = val("ct-sub-label") || "interested";
+  if (trigger === "reply_contains") config.contains = val("ct-sub-contains").split(",").map(function (x) { return x.trim(); }).filter(Boolean);
+  if (trigger === "no_reply_days" || trigger === "completed_no_reply") config.days = Math.max(1, Number(val("ct-sub-days")) || 3);
+  var payload = {
+    name: val("ct-sub-name") || "Subsequence",
+    trigger_type: trigger,
+    config: config,
+    first_wait_days: Math.max(0, Number(val("ct-sub-wait")) || 0),
+    steps: steps
+  };
+  var req = subId
+    ? api("/api/campaigns/" + campaignId + "/subsequences/" + subId, { method: "PATCH", body: payload })
+    : api("/api/campaigns/" + campaignId + "/subsequences", { method: "POST", body: payload });
+  req.then(function () {
+    toast("Subsequence saved with " + steps.length + (steps.length === 1 ? " step." : " steps."), "success");
+    ctSubsequences(campaignId);
+  }).catch(formError);
+}
+
+// ---- Campaign-level spintax generator ----
+function ctSpintax(campaignId) {
+  api("/api/campaigns/" + campaignId + "/steps").then(function (steps) {
+    window._ctSpintaxSteps = steps || [];
+    window._ctSpintaxUndo = null;
+    if (!window._ctSpintaxSteps.length) { toast("Add a step first, then generate spintax for it.", "error"); return; }
+    var rows = window._ctSpintaxSteps.map(function (s, i) {
+      return '<label class="check-row"><input type="checkbox" class="ct-spin-step" value="' + i + '" checked>' +
+        "<span>Step " + (i + 1) + ": " + esc(s.subject || "") + "</span></label>";
+    }).join("");
+    openModal("Spintax generator",
+      '<p class="sub" style="margin-bottom:12px">Generate spintax for this campaign. Each recipient gets one rotation, picked for them at send time, so the same lead always sees the same version. Nothing changes until you review the before and after and apply it.</p>' +
+      "<h3>Steps</h3>" + rows +
+      '<label class="check-row"><input type="checkbox" id="ct-spin-subject" checked><span>Subject lines</span></label>' +
+      '<label class="check-row"><input type="checkbox" id="ct-spin-body" checked><span>Email bodies</span></label>' +
+      '<div class="row" style="margin-top:16px"><button class="btn" onclick="ctGenerateSpintax(' + q(campaignId) + ')">Generate spintax</button>' +
+      '<button class="btn-ghost" onclick="closeForm()">Cancel</button></div>' +
+      '<div id="ct-spin-results" style="margin-top:16px"></div>', true);
+  }).catch(function (e) { toast(e.message || e, "error"); });
+}
+function ctGenerateSpintax(campaignId) {
+  var picked = [];
+  document.querySelectorAll(".ct-spin-step:checked").forEach(function (box) { picked.push(Number(box.value)); });
+  var doSubject = el("ct-spin-subject").checked;
+  var doBody = el("ct-spin-body").checked;
+  if (!picked.length || (!doSubject && !doBody)) { formError(new Error("Pick at least one step and subject or body.")); return; }
+  var out = el("ct-spin-results");
+  out.innerHTML = '<p class="muted">Generating spintax for ' + picked.length + " step" + (picked.length === 1 ? "" : "s") + "...</p>";
+  window._ctSpintaxPlan = [];
+  var chain = Promise.resolve();
+  picked.forEach(function (i) {
+    var step = window._ctSpintaxSteps[i];
+    var entry = { index: i, step_id: step.id, before_subject: step.subject || "", before_body: step.body || "",
+      after_subject: step.subject || "", after_body: step.body || "", rotations: [] };
+    window._ctSpintaxPlan.push(entry);
+    if (doSubject && step.subject) {
+      chain = chain.then(function () {
+        return api("/api/copy/ai/spintax", { method: "POST", body: { body: step.subject } })
+          .then(function (r) { entry.after_subject = r.body; });
+      });
+    }
+    if (doBody && step.body) {
+      chain = chain.then(function () {
+        return api("/api/copy/ai/spintax", { method: "POST", body: { body: step.body } })
+          .then(function (r) { entry.after_body = r.body; entry.rotations = r.variations || []; });
+      });
+    }
+  });
+  chain.then(function () {
+    out.innerHTML = window._ctSpintaxPlan.map(function (entry, n) {
+      return '<div class="card" style="margin-bottom:12px"><span class="strong">Step ' + (entry.index + 1) + "</span>" +
+        '<label>Subject after</label><input id="ct-spin-after-subject-' + n + '" type="text" value="' + esc(entry.after_subject) + '">' +
+        '<p class="muted">Before: ' + esc(entry.before_subject) + "</p>" +
+        '<label>Body after (edit before applying)</label><textarea id="ct-spin-after-body-' + n + '" rows="5">' + esc(entry.after_body) + "</textarea>" +
+        '<p class="muted">Before: ' + esc(entry.before_body) + "</p>" +
+        (entry.rotations.length
+          ? "<p class=\"strong\">Example rotations</p>" + entry.rotations.map(function (r) {
+              return '<p class="muted" style="white-space:pre-wrap">' + esc(r) + "</p>";
+            }).join("")
+          : "") +
+        "</div>";
+    }).join("") +
+    '<div class="row"><button class="btn" onclick="ctApplySpintax(' + q(campaignId) + ')">Apply to campaign</button>' +
+    '<button class="btn-ghost" onclick="closeForm()">Discard</button></div>';
+  }).catch(formError);
+}
+function ctApplySpintax(campaignId) {
+  var plan = window._ctSpintaxPlan || [];
+  plan.forEach(function (entry, n) {
+    entry.after_subject = val("ct-spin-after-subject-" + n);
+    entry.after_body = el("ct-spin-after-body-" + n).value;
+  });
+  window._ctSpintaxUndo = plan.map(function (entry) {
+    return { step_id: entry.step_id, subject: entry.before_subject, body: entry.before_body };
+  });
+  var chain = Promise.resolve();
+  plan.forEach(function (entry) {
+    chain = chain.then(function () {
+      return api("/api/campaigns/" + campaignId + "/steps/" + entry.step_id,
+        { method: "PATCH", body: { subject: entry.after_subject, body: entry.after_body } });
+    });
+  });
+  chain.then(function () {
+    toast("Spintax applied to " + plan.length + (plan.length === 1 ? " step." : " steps."), "success");
+    el("ct-spin-results").innerHTML =
+      '<p class="success">Applied. Rotations expand per recipient at send time.</p>' +
+      '<div class="row"><button class="btn-ghost" onclick="ctUndoSpintax(' + q(campaignId) + ')">Undo, restore previous copy</button>' +
+      '<button class="btn" onclick="closeForm();render()">Done</button></div>';
+  }).catch(formError);
+}
+function ctUndoSpintax(campaignId) {
+  var undo = window._ctSpintaxUndo || [];
+  var chain = Promise.resolve();
+  undo.forEach(function (entry) {
+    chain = chain.then(function () {
+      return api("/api/campaigns/" + campaignId + "/steps/" + entry.step_id,
+        { method: "PATCH", body: { subject: entry.subject, body: entry.body } });
+    });
+  });
+  chain.then(function () {
+    window._ctSpintaxUndo = null;
+    toast("Previous copy restored.", "success");
+    closeForm(); render();
+  }).catch(formError);
+}
+
 <\/script>`;
 
   const openapi = [

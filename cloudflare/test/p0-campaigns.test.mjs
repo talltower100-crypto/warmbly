@@ -7,7 +7,8 @@ import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 
 import { createCopy, renderTemplate, renderTemplateDetailed, missingVariables,
-  pickVariant, pickFollowupVariant, evaluateWinner, qualityScore } from "../src/p0/copy.js";
+  pickVariant, pickFollowupVariant, evaluateWinner, qualityScore,
+  expandSpintax, validateSpintax } from "../src/p0/copy.js";
 import { createSubsequences, matchTrigger } from "../src/p0/subsequences.js";
 import { createSafety, bounceGuard, emptyVariableGuard, emptyVariables, domainReplyGuard,
   oooDecision, parseReturnDate, sendingSplitQuota, prioritizeSends, fallbackSender,
@@ -654,4 +655,44 @@ test("module contracts: openapi entries and UI sections present", () => {
   assert.ok(w.modules.copy.ui.includes("Campaign Tools"));
   assert.ok(w.modules.mailbox.ui.includes("Mailbox Fleet"));
   assert.ok(!/simulated|warmup mail/i.test(w.modules.copy.ui));
+});
+
+test("spintax: nested groups expand, variables preserved, invalid rejected", () => {
+  const tpl = "{Hi|Hello|Hey} {{first_name}}, {quick|{brief|short}} idea for {{company}}";
+  const seen = new Set();
+  for (let i = 0; i < 80; i++) {
+    const out = expandSpintax(tpl, "lead-" + i + "@x.com");
+    assert.ok(!out.includes("{Hi") && !out.includes("|"), out);
+    assert.ok(out.includes("{{first_name}}") && out.includes("{{company}}"), out);
+    seen.add(out);
+  }
+  assert.ok(seen.size >= 4, "nested rotations vary: " + [...seen].join(" / "));
+  assert.equal(expandSpintax(tpl, "ada@x.com"), expandSpintax(tpl, "ada@x.com"));
+  const rendered = renderTemplate(tpl, { lead: { first_name: "Ada", company: "Acme", email: "ada@x.com" } });
+  assert.ok(!rendered.includes("|") && rendered.includes("Ada") && rendered.includes("Acme"), rendered);
+  assert.ok(validateSpintax("{Hi|Hello} {{first_name}}") === null);
+  assert.ok(validateSpintax("{Hi|Hello") !== null);
+  assert.ok(validateSpintax("{Hi|} there") !== null);
+  assert.ok(validateSpintax("Hello } there") !== null);
+});
+
+test("subsequences: no step cap on create or edit, steps editable by id diff", async () => {
+  const w = makeWorld(); await seed(w);
+  const steps = Array.from({ length: 25 }, (_, i) => ({
+    subject: "Step " + (i + 1), body: "Body " + (i + 1), delay_days: i === 0 ? 0 : 2 }));
+  let r = await w.call("subsequences", "POST", "/api/campaigns/camp1/subsequences", {
+    name: "Long subsequence", trigger_type: "any_reply", steps });
+  assert.equal(r.status, 201);
+  const subId = r.data.subsequence_campaign_id;
+  r = await w.call("subsequences", "GET", "/api/campaigns/camp1/subsequences/" + subId);
+  assert.equal(r.data.steps.length, 25);
+  const edited = r.data.steps.map((s, i) => ({ id: s.id, subject: "Edited " + (i + 1),
+    body: s.body, delay_days: s.delay_days }));
+  edited.push({ subject: "Step 26", body: "One more", delay_days: 2 });
+  r = await w.call("subsequences", "PATCH", "/api/campaigns/camp1/subsequences/" + subId, {
+    trigger_type: "label", config: { label: "interested" }, steps: edited });
+  assert.equal(r.data.trigger_type, "label");
+  assert.equal(r.data.steps.length, 26);
+  assert.equal(r.data.steps[0].subject, "Edited 1");
+  assert.equal(r.data.steps[25].subject, "Step 26");
 });

@@ -13,6 +13,7 @@ import { notifySlack, testIntegration, syncHubSpot, syncPipedrive } from "./inte
 import { blobBackend, putBlob, getBlob, deleteBlob, putBody, getBody, migrateBodies, blobKey } from "./blobs.js";
 import { scheduleFollowUp, cancelPendingForContact, scheduleSlot, applySendingWindow } from "./sequence.js";
 import { findBlock, loadBlockSet } from "./blocklist.js";
+import { expandSpintax } from "./p0/copy.js";
 import { ensureMembership, presentProfile, avatarUrlFor, initialsFor, validateWorkspaceName } from "./account.js";
 
 export { WorkspaceRoom };
@@ -202,7 +203,10 @@ export function createV2(deps) {
     if (!text) return text;
     const map = { first_name: contact?.first_name || "there", last_name: contact?.last_name || "",
       company: contact?.company || "your team", title: contact?.title || "", email: contact?.email || "" };
-    return String(text).replace(/\{\{\s*(\w+)\s*\}\}/g, (m, k) => (k in map ? map[k] : m));
+    // Spintax expands per recipient at send time (seeded by the lead, so
+    // rotations are stable across steps and retries), then variables fill.
+    return expandSpintax(String(text), contact?.email || contact?.id || "default")
+      .replace(/\{\{\s*(\w+)\s*\}\}/g, (m, k) => (k in map ? map[k] : m));
   }
   function textToHtml(text) {
     return "<div>" + esc(text || "").replace(/\n/g, "<br>") + "</div>";
