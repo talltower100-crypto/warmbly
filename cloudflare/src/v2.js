@@ -13,6 +13,7 @@ import { notifySlack, testIntegration, syncHubSpot, syncPipedrive } from "./inte
 import { blobBackend, putBlob, getBlob, deleteBlob, putBody, getBody, migrateBodies, blobKey } from "./blobs.js";
 import { scheduleFollowUp, cancelPendingForContact, scheduleSlot, applySendingWindow } from "./sequence.js";
 import { findBlock, loadBlockSet } from "./blocklist.js";
+import { ensureMembership, presentProfile, avatarUrlFor, initialsFor, validateWorkspaceName } from "./account.js";
 
 export { WorkspaceRoom };
 
@@ -264,12 +265,13 @@ export function createV2(deps) {
     }
     // Block List enforcement: exact email or domain match in suppressions
     // or blocklist cancels the send before any transport is touched.
-    const blocked = await findBlock(one, env, send.org_id, send.to_email);
+    const blocked = await findBlock(one, env, send.org_id, send.to_email, { campaignId: send.campaign_id });
     if (blocked) {
       await run(env, `UPDATE scheduled_sends SET status='cancelled', error=? WHERE id=?`,
         "blocked:" + blocked.kind + ":" + blocked.value, send.id);
       await logActivity(env, send.org_id, "send_blocked", "scheduled_send", send.id,
-        "Blocked " + blocked.kind + " " + blocked.value + " (source: " + (blocked.source || "manual") + ")");
+        "Blocked " + blocked.kind + " " + blocked.value + " (source: " + (blocked.source || "manual")
+        + (blocked.list_name ? ", suppression list: " + blocked.list_name : "") + ")");
       return "cancelled";
     }
     const mailbox = send.mailbox_id ? await one(env, `SELECT * FROM mailboxes WHERE id=?`, send.mailbox_id) : null;
@@ -381,7 +383,7 @@ export function createV2(deps) {
     const mailboxes = await all(env, `SELECT m.* FROM campaign_mailboxes cm JOIN mailboxes m ON m.id=cm.mailbox_id WHERE cm.org_id=? AND cm.campaign_id=? AND m.status!='quarantined'`, orgId, campaign.id);
     if (!mailboxes.length) return { error: "Campaign has no sending mailboxes assigned." };
     const contacts = await all(env, `SELECT c.* FROM list_contacts lc JOIN contacts c ON c.id=lc.contact_id WHERE lc.org_id=? AND lc.list_id=? AND c.status='active'`, orgId, campaign.list_id);
-    const blockSet = await loadBlockSet(all, env, orgId);
+    const blockSet = await loadBlockSet(all, env, orgId, { campaignId: campaign.id });
     const enrolled = new Set((await all(env, `SELECT contact_id FROM scheduled_sends WHERE org_id=? AND campaign_id=? AND step_id=?`, orgId, campaign.id, steps[0].id)).map((r) => r.contact_id));
     const eligible = contacts.filter((c) => !blockSet.isBlocked(c.email) && !enrolled.has(c.id));
     const limit = await enforceLimit(env, orgId, "sends_per_month");
@@ -702,13 +704,18 @@ export function createV2(deps) {
       const cleanEmail = String(email).trim().toLowerCase();
       const existing = await one(env, `SELECT id FROM users WHERE email=?`, cleanEmail);
       if (existing) return fail("An account with that email already exists. Sign in instead.", 409);
+      const checkedName = validateWorkspaceName(org_name || "My Workspace");
+      if (!checkedName.ok) return fail(checkedName.error);
       const orgId = uid(), userId = uid();
       await run(env, `INSERT INTO organizations (id, name, plan, plan_status, created_at) VALUES (?,?,?,?,?)`,
-        orgId, org_name || "My Workspace", DEFAULT_PLAN, "active", nowISO());
+        orgId, checkedName.name, DEFAULT_PLAN, "active", nowISO());
       await run(env, `INSERT INTO users (id, org_id, email, name, password_hash, role, created_at) VALUES (?,?,?,?,?,?,?)`,
         userId, orgId, cleanEmail, name || "Owner", await hashPassword(password), "owner", nowISO());
+      await ensureMembership(env, deps, userId, orgId, "owner");
+      await run(env, `UPDATE users SET active_org_id=? WHERE id=?`, orgId, userId).catch(() => {});
       const seed = await seedWorkspace(env, orgId, name);
-      const user = { id: userId, email: cleanEmail, name: name || "Owner", role: "owner", org_id: orgId, org_name: org_name || "My Workspace" };
+      const user = presentProfile({ id: userId, email: cleanEmail, name: name || "Owner", org_id: orgId },
+        { id: orgId, name: checkedName.name }, "owner");
       return json({ token: await issueToken(env, user), user, seed }, 201);
     }
     if (seg[0] === "api" && seg[1] === "auth" && seg[2] === "accept-invite" && method === "POST") {
@@ -722,14 +729,34 @@ export function createV2(deps) {
       if (invite.expires_at < nowISO()) return fail("This invite has expired. Ask for a new one.", 410);
       const cleanEmail = String(email || invite.email).trim().toLowerCase();
       if (cleanEmail !== invite.email.toLowerCase()) return fail("This invite was issued to " + invite.email);
-      const existing = await one(env, `SELECT id FROM users WHERE email=?`, cleanEmail);
-      if (existing) return fail("An account with that email already exists. Sign in instead.", 409);
+      const existing = await one(env, `SELECT * FROM users WHERE email=?`, cleanEmail);
+      if (existing) {
+        // One login, many workspaces: an existing account joins this
+        // workspace as an added membership after proving its password.
+        if (!(await verifyPassword(password, existing.password_hash)))
+          return fail("That email already has an account. Enter its current password to join this workspace.", 401);
+        const rank = { client: 1, member: 2, admin: 3, owner: 4 };
+        const current = await one(env,
+          `SELECT role FROM workspace_memberships WHERE user_id=? AND org_id=?`, existing.id, invite.org_id).catch(() => null);
+        const homeRole = existing.org_id === invite.org_id ? existing.role : null;
+        const finalRole = [current?.role, homeRole, invite.role]
+          .filter(Boolean).sort((x, y) => (rank[y] || 0) - (rank[x] || 0))[0] || invite.role;
+        await ensureMembership(env, deps, existing.id, invite.org_id, finalRole);
+        await run(env, `UPDATE users SET active_org_id=? WHERE id=?`, invite.org_id, existing.id).catch(() => {});
+        await run(env, `UPDATE invites SET accepted_at=? WHERE id=?`, nowISO(), invite.id);
+        await logActivity(env, invite.org_id, "member_joined", "user", existing.id, cleanEmail + " joined as " + finalRole);
+        const joined = presentProfile(existing, { id: invite.org_id, name: invite.org_name }, finalRole);
+        return json({ token: await issueToken(env, joined), user: joined, joined_existing_account: true }, 201);
+      }
       const userId = uid();
       await run(env, `INSERT INTO users (id, org_id, email, name, password_hash, role, created_at) VALUES (?,?,?,?,?,?,?)`,
         userId, invite.org_id, cleanEmail, name || cleanEmail.split("@")[0], await hashPassword(password), invite.role, nowISO());
+      await ensureMembership(env, deps, userId, invite.org_id, invite.role);
+      await run(env, `UPDATE users SET active_org_id=? WHERE id=?`, invite.org_id, userId).catch(() => {});
       await run(env, `UPDATE invites SET accepted_at=? WHERE id=?`, nowISO(), invite.id);
       await logActivity(env, invite.org_id, "member_joined", "user", userId, cleanEmail + " joined as " + invite.role);
-      const user = { id: userId, email: cleanEmail, name: name || cleanEmail, role: invite.role, org_id: invite.org_id, org_name: invite.org_name };
+      const user = presentProfile({ id: userId, email: cleanEmail, name: name || cleanEmail.split("@")[0], org_id: invite.org_id },
+        { id: invite.org_id, name: invite.org_name }, invite.role);
       return json({ token: await issueToken(env, user), user }, 201);
     }
     if (seg[0] === "api" && seg[1] === "billing" && seg[2] === "webhook" && method === "POST") {
@@ -825,10 +852,27 @@ export function createV2(deps) {
     }
 
     // Delete own workspace (owner, explicit confirm) — cascades all org data.
+    // People who also belong to other workspaces keep their account (and
+    // profile picture); only this workspace and its memberships go away.
     if (seg[1] === "workspace" && method === "DELETE") {
       if (auth.role !== "owner") return fail("Only the workspace owner can delete the workspace", 403);
       const { confirm } = await bodyJSON(req);
       if (confirm !== "DELETE") return fail('Send { "confirm": "DELETE" } to delete this workspace');
+      const homeUsers = await all(env, `SELECT * FROM users WHERE org_id=?`, orgId).catch(() => []);
+      for (const u of homeUsers) {
+        const other = await one(env,
+          `SELECT org_id, role FROM workspace_memberships WHERE user_id=? AND org_id<>? ORDER BY created_at ASC LIMIT 1`,
+          u.id, orgId).catch(() => null);
+        if (other) {
+          await run(env, `UPDATE users SET org_id=?, role=?, active_org_id=? WHERE id=?`,
+            other.org_id, other.role, other.org_id, u.id).catch(() => {});
+        } else {
+          if (u.avatar_key) await deleteBlob(env, u.avatar_key).catch(() => false);
+          await run(env, `DELETE FROM users WHERE id=?`, u.id);
+        }
+      }
+      try { await run(env, `DELETE FROM workspace_memberships WHERE org_id=?`, orgId); } catch {}
+      try { await run(env, `UPDATE users SET active_org_id=org_id WHERE active_org_id=?`, orgId); } catch {}
       const tables = ["scheduled_sends","tracking_events","warmup_tasks","warmup_participants","warmup_pools",
         "inbox_messages","campaign_mailboxes","campaign_steps","campaigns","list_contacts","lists","contacts",
         "suppressions","deals","stages","pipelines","tasks","automations","api_keys","webhook_deliveries","webhooks",
@@ -845,15 +889,42 @@ export function createV2(deps) {
           } catch {}
         }
       }
-      await run(env, `DELETE FROM users WHERE org_id=?`, orgId);
       await run(env, `DELETE FROM organizations WHERE id=?`, orgId);
       return json({ deleted: true, org_id: orgId });
     }
 
-    // Members + invites
+    // Members + invites. A member is anyone whose home workspace this is
+    // or who holds a membership here; roles are per-workspace.
     if (seg[1] === "members") {
+      const presentMember = (m) => ({ id: m.id, email: m.email, name: m.name || null,
+        role: m.member_role || m.role, created_at: m.created_at,
+        avatar_url: avatarUrlFor(m), has_avatar: !!m.avatar_key,
+        initials: initialsFor(m.name, m.email), is_current_user: m.id === auth.user_id });
+      const memberRows = async () => {
+        try {
+          return await all(env,
+            `SELECT u.*, COALESCE(m.role, u.role) AS member_role
+             FROM users u LEFT JOIN workspace_memberships m ON m.user_id=u.id AND m.org_id=?
+             WHERE u.org_id=? OR m.id IS NOT NULL
+             ORDER BY COALESCE(m.created_at, u.created_at) ASC`, orgId, orgId);
+        } catch {
+          return all(env, `SELECT *, role AS member_role FROM users WHERE org_id=? ORDER BY created_at`, orgId);
+        }
+      };
+      const findMember = async (userId) => (await memberRows()).find((m) => m.id === userId) || null;
+      const ownerCount = async () => {
+        try {
+          const row = await one(env,
+            `SELECT COUNT(*) AS n FROM (
+               SELECT user_id AS id FROM workspace_memberships WHERE org_id=? AND role='owner'
+               UNION SELECT id FROM users WHERE org_id=? AND role='owner')`, orgId, orgId);
+          return row?.n || 0;
+        } catch {
+          return (await one(env, `SELECT COUNT(*) AS n FROM users WHERE org_id=? AND role='owner'`, orgId))?.n || 0;
+        }
+      };
       if (!seg[2] && method === "GET") {
-        return json(await all(env, `SELECT id, email, name, role, created_at FROM users WHERE org_id=? ORDER BY created_at`, orgId));
+        return json((await memberRows()).map(presentMember));
       }
       if (seg[2] === "invites" && method === "GET") {
         return json(await all(env, `SELECT id, email, role, expires_at, accepted_at, created_at FROM invites WHERE org_id=? ORDER BY created_at DESC`, orgId));
@@ -864,8 +935,9 @@ export function createV2(deps) {
         if (!isEmail(email || "")) return fail("A valid email address is required");
         const cleanRole = ["owner", "admin", "member"].includes(role) ? role : "member";
         if (cleanRole === "owner" && auth.role !== "owner") return fail("Only the workspace owner can invite another owner", 403);
-        const existing = await one(env, `SELECT id FROM users WHERE email=?`, String(email).trim().toLowerCase());
-        if (existing) return fail("That email already has an account", 409);
+        const existing = await one(env, `SELECT * FROM users WHERE email=?`, String(email).trim().toLowerCase());
+        if (existing && await findMember(existing.id))
+          return fail("That person is already a member of this workspace", 409);
         const token = b64url(crypto.getRandomValues(new Uint8Array(24)));
         const id = uid();
         const expires = new Date(Date.now() + 7 * 86400000).toISOString();
@@ -873,31 +945,43 @@ export function createV2(deps) {
           id, orgId, String(email).trim().toLowerCase(), cleanRole, await sha256Hex(token), auth.user_id || null, expires, nowISO());
         await logActivity(env, orgId, "member_invited", "invite", id, `${email} as ${cleanRole}`);
         return json({ invite: { id, email: String(email).trim().toLowerCase(), role: cleanRole, token, expires_at: expires,
+          existing_account: !!existing,
           accept_url: `${appUrl(env, req)}/?invite=${token}` } }, 201);
       }
       if (seg[2] && method === "PATCH") {
         const gate = adminOnly(); if (gate) return gate;
         const { role } = await bodyJSON(req);
         if (!["owner", "admin", "member"].includes(role)) return fail("Role must be owner, admin or member");
-        const member = await one(env, `SELECT * FROM users WHERE id=? AND org_id=?`, seg[2], orgId);
+        const member = await findMember(seg[2]);
         if (!member) return fail("Member not found", 404);
-        if (member.role === "owner" && role !== "owner") {
-          const owners = await one(env, `SELECT COUNT(*) AS n FROM users WHERE org_id=? AND role='owner'`, orgId);
-          if ((owners?.n || 0) <= 1) return fail("A workspace needs at least one owner");
-        }
-        await run(env, `UPDATE users SET role=? WHERE id=? AND org_id=?`, role, seg[2], orgId);
-        return json(await one(env, `SELECT id, email, name, role, created_at FROM users WHERE id=?`, seg[2]));
+        if ((member.member_role || member.role) === "owner" && role !== "owner" && (await ownerCount()) <= 1)
+          return fail("A workspace needs at least one owner");
+        await ensureMembership(env, deps, member.id, orgId, role);
+        if (member.org_id === orgId) await run(env, `UPDATE users SET role=? WHERE id=?`, role, member.id);
+        return json(presentMember(await findMember(seg[2])));
       }
       if (seg[2] && method === "DELETE") {
         const gate = adminOnly(); if (gate) return gate;
         if (seg[2] === auth.user_id) return fail("You cannot remove yourself");
-        const member = await one(env, `SELECT * FROM users WHERE id=? AND org_id=?`, seg[2], orgId);
+        const member = await findMember(seg[2]);
         if (!member) return fail("Member not found", 404);
-        if (member.role === "owner") {
-          const owners = await one(env, `SELECT COUNT(*) AS n FROM users WHERE org_id=? AND role='owner'`, orgId);
-          if ((owners?.n || 0) <= 1) return fail("A workspace needs at least one owner");
+        if ((member.member_role || member.role) === "owner" && (await ownerCount()) <= 1)
+          return fail("A workspace needs at least one owner");
+        try { await run(env, `DELETE FROM workspace_memberships WHERE user_id=? AND org_id=?`, member.id, orgId); } catch {}
+        if (member.org_id === orgId) {
+          const other = await one(env,
+            `SELECT org_id, role FROM workspace_memberships WHERE user_id=? AND org_id<>? ORDER BY created_at ASC LIMIT 1`,
+            member.id, orgId).catch(() => null);
+          if (other) {
+            await run(env, `UPDATE users SET org_id=?, role=?, active_org_id=? WHERE id=?`,
+              other.org_id, other.role, other.org_id, member.id).catch(() => {});
+          } else {
+            if (member.avatar_key) await deleteBlob(env, member.avatar_key).catch(() => false);
+            await run(env, `DELETE FROM users WHERE id=?`, member.id);
+          }
+        } else if (member.active_org_id === orgId) {
+          await run(env, `UPDATE users SET active_org_id=org_id WHERE id=?`, member.id).catch(() => {});
         }
-        await run(env, `DELETE FROM users WHERE id=? AND org_id=?`, seg[2], orgId);
         await logActivity(env, orgId, "member_removed", "user", seg[2], member.email);
         return json({ deleted: true });
       }
