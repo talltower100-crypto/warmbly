@@ -246,6 +246,26 @@ async function main() {
   const visibleText = dashHtml.replace(/<script[\s\S]*?<\/script>/gi, " ").replace(/<style[\s\S]*?<\/style>/gi, " ").replace(/<[^>]+>/g, " ");
   check("UI gate: no raw code in visible dashboard text", !/function\s*\(|window\.|\+\s*esc\(|registerSection|\[object Object\]/.test(visibleText));
   check("UI gate: no fixed-position notifications button", !dashHtml.includes("position:fixed;right:18px;top:14px"));
+  // PlusVibe parity Phase 4 surfaces: onboarding checklist, help/shortcuts,
+  // empty/skeleton states, a11y/responsive/dark hardening, zero gating.
+  for (const marker of ["Getting started", "gettingStartedHtml", "dismissGettingStarted",
+    "Help and keyboard shortcuts", "openHelp", "helpSectionHtml", "shortcutsHtml",
+    "empty-state", "skeletonHtml", "aria-busy", ":focus-visible",
+    "prefers-reduced-motion", "min-height:40px", "skip-link", "body.dark .empty-state",
+    "@media(max-width:1024px)", "@media(max-width:768px)", "@media(max-width:480px)"]) {
+    check("parity surface served: " + marker, dashHtml.includes(marker));
+  }
+  check("no freemium gating strings served",
+    !/freemium|upgrade now|business plan required|unlock this feature|pricing modal/i.test(dashHtml));
+  const visibleDash = dashHtml.replace(/<script[\s\S]*?<\/script>/gi, " ").replace(/<style[\s\S]*?<\/style>/gi, " ").replace(/<[^>]+>/g, " ");
+  check("no visible placeholder copy", !/lorem ipsum|\{\{[^}]+\}\}|\bTODO\b|\bTBD\b|coming soon/i.test(visibleDash));
+  // Registry vs mapping: registered extras must all be mapped sections.
+  const mappedIds = [...(dashHtml.match(/var TAB_GROUPS = \{([\s\S]*?)\n\};/)?.[1] || "").matchAll(/\["([a-z-]+)",/g)].map((m) => m[1]);
+  const registeredIds = [...dashHtml.matchAll(/registerSection\("([a-z-]+)",/g)].map((m) => m[1]);
+  check("33 mapped sections served", mappedIds.length === 33 && new Set(mappedIds).size === 33, mappedIds.length + " mapped");
+  check("every registered section is mapped (none buried/lost)",
+    registeredIds.length >= 20 && registeredIds.every((id) => mappedIds.includes(id)),
+    registeredIds.filter((id) => !mappedIds.includes(id)).join(",") || registeredIds.length + " registered");
   const manifest = await fetch(BASE + "/manifest.webmanifest").then((r) => r.status).catch(() => 0);
   check("PWA manifest served", manifest === 200, "status " + manifest);
 
@@ -253,6 +273,14 @@ async function main() {
   // Stats reflect activity; seeded workspace untouched is parent's concern.
   const stats = await api("/api/stats/overview", { token: tokenA });
   check("stats overview live", stats.status === 200 && stats.data?.transport === "live" && stats.data?.series?.length === 14);
+  // Counts the getting-started checklist derives its five steps from.
+  const gsCounts = stats.data?.counts || {};
+  check("checklist source counts present (mailboxes/warmup/contacts/campaigns/active)",
+    ["mailboxes", "warmup_tasks_today", "contacts", "lists", "campaigns", "active_campaigns"]
+      .every((k) => typeof gsCounts[k] === "number"),
+    JSON.stringify(gsCounts).slice(0, 200));
+  check("checklist steps would read done for this QA workspace",
+    gsCounts.mailboxes >= 1 && gsCounts.contacts >= 1 && gsCounts.campaigns >= 1 && gsCounts.active_campaigns >= 1);
 
   await cleanup();
   const gone = await api("/api/auth/me", { token: tokenA });
