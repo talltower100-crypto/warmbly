@@ -3,6 +3,7 @@
 // Additive only. The legacy /api/api-keys surface keeps working (this module
 // runs first and is a superset of it); v2 routes are untouched.
 import { failCode, cursorWhere, pageLimit, pageResult, requireWrite, hasAbility, encodeCursor, decodeCursor } from "./shared.js";
+import { listWorkspacesForUser } from "../account.js";
 
 export { encodeCursor, decodeCursor, cursorWhere, pageLimit, pageResult };
 
@@ -387,6 +388,12 @@ export function createPlatform(deps) {
       let workspaces;
       if (wide) {
         workspaces = await dbAll(env, `SELECT id, name, created_at FROM organizations ORDER BY created_at ASC`);
+      } else if (auth.via === "session" && auth.user_id) {
+        const meRow = await dbOne(env, `SELECT * FROM users WHERE id=?`, auth.user_id).catch(() => null);
+        workspaces = meRow
+          ? await listWorkspacesForUser(env, { all: dbAll, one: dbOne, run: dbRun, uid, nowISO }, meRow, auth.org_id)
+          : await dbAll(env, `SELECT id, name, created_at FROM organizations WHERE id=?`, auth.org_id);
+        if (auth.role === "client") workspaces = workspaces.filter((w) => w.id === auth.org_id);
       } else {
         workspaces = await dbAll(env, `SELECT id, name, created_at FROM organizations WHERE id=?`, auth.org_id);
       }
@@ -397,7 +404,8 @@ export function createPlatform(deps) {
         user: auth.user_id ? { id: auth.user_id, email: auth.email || null, role: auth.role || null } : null,
         key: auth.via === "api_key" ? { id: auth.key_id || null, key_type: auth.key_type || "workspace", access_level: auth.access_level || "full", abilities: auth.abilities || ["*"] } : null,
         current_workspace_id: auth.org_id, plan,
-        workspaces: workspaces.map((w) => ({ id: w.id, workspace_id: w.id, name: w.name, created_at: w.created_at, current: w.id === auth.org_id })),
+        workspaces: workspaces.map((w) => ({ id: w.id, workspace_id: w.id, name: w.name, created_at: w.created_at,
+          role: w.role || auth.role || null, kind: w.kind || "workspace", current: w.id === auth.org_id })),
       });
     }
 
