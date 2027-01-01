@@ -185,6 +185,9 @@ body.dark .card,body.dark .kpi,body.dark input,body.dark select,body.dark textar
 body.dark .sidebar{background:#0f172a}
 /* Phase 2 shared list components (Prospects, Campaigns, Inbox, Placement) */
 .kpi{display:flex;gap:12px;align-items:flex-start}
+.kpi{flex-wrap:wrap;min-width:0}
+.kpi>.kpi-label,.kpi>.kpi-value,.kpi>.kpi-note{flex:1 1 100%;min-width:0;white-space:normal;overflow-wrap:break-word}
+.kpi>span:last-child{flex:1 1 0;min-width:0}
 .kpi-icon{width:38px;height:38px;border-radius:999px;background:#eef2ff;color:var(--pv-primary);display:flex;align-items:center;justify-content:center;font-weight:800;flex:0 0 auto}
 .kpi-icon.green{background:#dcfce7;color:#166534}.kpi-icon.amber{background:#fef3c7;color:#92400e}.kpi-icon.rose{background:#ffe4e6;color:#9f1239}.kpi-icon.blue{background:#dbeafe;color:#1e40af}
 .kpi-note{color:var(--pv-muted);font-size:13px;line-height:1.45;margin-top:2px}

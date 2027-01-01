@@ -103,6 +103,15 @@ const ellipsisRules = [...html.matchAll(/([^{}]+)\{[^}]*text-overflow:ellipsis[^
 check("ellipsis only on narrow workspace switcher",
   ellipsisRules.every((sel) => sel.includes(".ws-switch")), ellipsisRules.join(" | ") || "none");
 check("no line-clamp truncation anywhere", !html.includes("line-clamp"));
+// Stat/KPI/alert cards: .kpi is a flex row for icon+text cards, so cards
+// whose label/value/note are direct children (the Alert card: "Health,
+// DNS, bounce, or deliverability warnings") must stack full-width and
+// wrap, never squeeze side by side and clip.
+check("kpi label/value/note stack full-width and wrap",
+  html.includes(".kpi>.kpi-label,.kpi>.kpi-value,.kpi>.kpi-note{flex:1 1 100%;min-width:0;white-space:normal"));
+check("alert KPI card present with full description",
+  html.includes('class="kpi kpi-btn kpi-alert"')
+  && html.includes("Health, DNS, bounce, or deliverability warnings"));
 check("PlusVibe shell present", html.includes("topbar") && html.includes("rail-toggle") && html.includes("openPalette"));
 check("sub-navigation rendered in shell", html.includes("subnavHtml()") && html.includes("subnav-item"));
 
