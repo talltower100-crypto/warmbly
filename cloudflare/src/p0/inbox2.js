@@ -380,6 +380,14 @@ export function createInbox2(deps) {
         if (thread.lead_email) {
           await run(env, `INSERT OR IGNORE INTO suppressions (id, org_id, email, reason, source, created_at) VALUES (?,?,?,?,?,?)`,
             uid(), orgId, String(thread.lead_email).toLowerCase(), action, "unibox_bulk", now);
+          if (action === "blocklist") {
+            // Also record a real Block List entry (deliverability module owns
+            // the table) so the block is visible and removable there and the
+            // send path's blocklist check stops future sends.
+            await run(env, `INSERT OR IGNORE INTO blocklist (id, org_id, kind, value, reason, source, skip_webhooks, created_at, updated_at)
+              VALUES (?,?,?,?,?,?,?,?,?)`, uid(), orgId, "email", String(thread.lead_email).toLowerCase(),
+              "Blocked from Unibox", "unibox", 0, now, now).catch(() => {});
+          }
         }
         if (action === "unsubscribe" && thread.contact_id) {
           await run(env, `UPDATE contacts SET status='unsubscribed', updated_at=? WHERE id=? AND org_id=?`, now, thread.contact_id, orgId);
@@ -1095,27 +1103,252 @@ export function createInbox2(deps) {
 const INBOX_UI = `<script>
 window._uniboxFolder = "inbox";
 window._uniboxSearch = "";
+window._uniboxServerSearch = "";
+window._uniboxLabel = "";
+window._uniboxBlockedOnly = false;
 window._uniboxSelected = {};
-function uniboxFolderBtn(f, label, counts) {
-  var n = counts && counts[f] != null ? " (" + counts[f] + ")" : "";
-  var cls = window._uniboxFolder === f ? "btn btn-sm" : "btn-ghost btn-sm";
-  return '<button class="' + cls + '" onclick="uniboxSetFolder(' + q(f) + ')">' + esc(label + n) + "</button>";
+window._uniboxThreads = [];
+window._uniboxCounts = {};
+window._uniboxBlocklist = [];
+window._uniboxSelectedId = "";
+window._uniboxPaneHtml = "";
+window._uniboxPaneFor = "";
+var UNIBOX_FOLDERS = [["inbox", "Inbox"], ["others", "Others"], ["scheduled", "Scheduled"], ["sent", "Sent"], ["starred", "Starred"], ["archive", "Archive"], ["drafts", "Drafts"], ["trash", "Trash"]];
+function uniboxDomainOf(email) {
+  var parts = String(email || "").toLowerCase().split("@");
+  return parts.length > 1 ? parts[parts.length - 1] : "";
 }
-function uniboxSetFolder(f) { window._uniboxFolder = f; window._uniboxSelected = {}; render(); }
+function uniboxBlockEntry(email) {
+  var e = String(email || "").toLowerCase();
+  var domain = uniboxDomainOf(e);
+  var hit = null;
+  (window._uniboxBlocklist || []).forEach(function (entry) {
+    if (hit) return;
+    var value = String(entry.value || "").toLowerCase();
+    if ((entry.kind === "email" && value === e) || (entry.kind === "domain" && value === domain)) hit = entry;
+  });
+  return hit;
+}
+function uniboxSetFolder(f) {
+  window._uniboxFolder = f;
+  window._uniboxSelected = {};
+  render();
+}
+function uniboxSetLabel(label) {
+  window._uniboxLabel = window._uniboxLabel === label ? "" : label;
+  paintUnibox();
+}
+function uniboxToggleBlockedOnly() {
+  window._uniboxBlockedOnly = !window._uniboxBlockedOnly;
+  paintUnibox();
+}
+function uniboxSearchInput(node) {
+  window._uniboxSearch = String(node.value || "").trim();
+  paintUnibox();
+}
 function uniboxSearch() {
   var node = el("unibox-search");
   window._uniboxSearch = node ? String(node.value || "").trim() : "";
+  window._uniboxServerSearch = window._uniboxSearch;
   render();
 }
-function uniboxToggle(id, box) { window._uniboxSelected[id] = !!box.checked; }
-function uniboxBulk(action) {
-  var ids = Object.keys(window._uniboxSelected).filter(function (k) { return window._uniboxSelected[k]; });
-  if (!ids.length) { toast("Select at least one thread first.", "error"); return; }
-  api("/api/inbox2/bulk", { method: "POST", body: { action: action, thread_ids: ids } }).then(function (job) {
-    toast("Bulk action " + job.status + " for " + job.total + " threads.", "success");
-    window._uniboxSelected = {};
+function clearUniboxSearch() {
+  window._uniboxSearch = "";
+  var node = el("unibox-search");
+  if (node) node.value = "";
+  if (window._uniboxServerSearch) {
+    window._uniboxServerSearch = "";
     render();
-  }).catch(function (e) { toast(e.message, "error"); });
+  } else paintUnibox();
+}
+function clearUniboxFilters() {
+  window._uniboxSearch = "";
+  window._uniboxLabel = "";
+  window._uniboxBlockedOnly = false;
+  var node = el("unibox-search");
+  if (node) node.value = "";
+  if (window._uniboxServerSearch || window._uniboxFolder !== "inbox") {
+    window._uniboxServerSearch = "";
+    window._uniboxFolder = "inbox";
+    render();
+  } else paintUnibox();
+}
+function filteredUniboxThreads() {
+  var needle = window._uniboxSearch.toLowerCase();
+  return window._uniboxThreads.filter(function (t) {
+    var label = t.classification || t.label || "unclassified";
+    if (window._uniboxLabel && label !== window._uniboxLabel) return false;
+    if (window._uniboxBlockedOnly && !uniboxBlockEntry(t.lead_email)) return false;
+    if (!needle || window._uniboxServerSearch === window._uniboxSearch) return true;
+    var hay = [t.lead_email, t.subject, t.preview, t.contact_first_name, t.contact_last_name, t.contact_company, label].join(" ").toLowerCase();
+    return hay.indexOf(needle) >= 0;
+  });
+}
+function uniboxToggle(id, box) {
+  window._uniboxSelected[id] = !!box.checked;
+  paintUniboxBulk();
+}
+function clearUniboxSelection() {
+  window._uniboxSelected = {};
+  paintUnibox();
+}
+function paintUniboxBulk() {
+  var node = el("unibox-bulk");
+  if (!node) return;
+  var ids = selectedIds(window._uniboxSelected);
+  node.innerHTML = bulkBar(ids.length, ids.length === 1 ? "thread" : "threads",
+    '<button class="btn-ghost btn-sm" onclick="uniboxBulkAction(' + q("read") + ')">Mark read</button>'
+    + '<button class="btn-ghost btn-sm" onclick="uniboxBulkAction(' + q("archive") + ')">Archive</button>'
+    + '<button class="btn-ghost btn-sm" onclick="uniboxBulkAction(' + q("move_to_inbox") + ')">Move to inbox</button>'
+    + '<button class="btn-ghost btn-sm" onclick="uniboxBulkAction(' + q("blocklist") + ')">Block senders</button>'
+    + '<button class="btn-danger btn-sm" onclick="uniboxBulkAction(' + q("trash") + ')">Trash</button>',
+    "clearUniboxSelection()");
+}
+function uniboxBulkAction(action) {
+  var ids = selectedIds(window._uniboxSelected);
+  if (!ids.length) { toast("Select at least one thread first.", "error"); return; }
+  var run = function () {
+    api("/api/inbox2/bulk", { method: "POST", body: { action: action, thread_ids: ids } }).then(function (job) {
+      toast(action === "blocklist"
+        ? "Senders blocked and suppressed for " + job.total + " threads. Manage them in the Block List."
+        : "Bulk action " + job.status + " for " + job.total + " threads.", "success");
+      window._uniboxSelected = {};
+      render();
+    }).catch(function (e) { toast(e.message, "error"); });
+  };
+  if (action === "blocklist") {
+    confirmModal("Block senders of " + ids.length + (ids.length === 1 ? " thread?" : " threads?"),
+      "Each sender is added to the Block List and suppressed, so future campaign sends to them stop. You can unblock from the Unibox or the Block List.",
+      "Block senders", run);
+  } else if (action === "trash") {
+    confirmModal("Move " + ids.length + (ids.length === 1 ? " thread" : " threads") + " to trash?",
+      "Trashed threads can be restored from the Trash folder.",
+      "Move to trash", run);
+  } else run();
+}
+function uniboxBulk(action) { uniboxBulkAction(action); }
+// ---- Blocking (Unibox level) ----
+// Contract with the Block List API (Phase 3 / deliverability module):
+//   POST   /api/blocklist        { kind: "email"|"domain", value, reason, source }
+//   GET    /api/blocklist        -> [{ id, kind, value, reason, source, created_at }]
+//   POST   /api/blocklist/check  { email } -> { blocked, match }
+//   DELETE /api/blocklist/:id
+// Blocking also suppresses the sender address (POST /api/suppressions) so the
+// send engine stops queued and future campaign sends immediately; the send
+// path additionally consults the blocklist itself for domain blocks.
+function uniboxBlockEmail(email, threadId, source) {
+  email = String(email || "").trim().toLowerCase();
+  if (!email || email.indexOf("@") < 0) { toast("This thread has no sender email address to block.", "error"); return; }
+  var domain = uniboxDomainOf(email);
+  var existing = uniboxBlockEntry(email);
+  if (existing) {
+    toast(email + " is already blocked (" + existing.kind + ": " + existing.value + "). Use Unblock to allow sends again.", "error");
+    return;
+  }
+  var threadOptions = source === "inbox"
+    ? [["keep", "Keep this message"], ["delete", "Delete this message"]]
+    : [["archive", "Archive this thread"], ["trash", "Move this thread to trash"], ["keep", "Keep this thread"]];
+  openForm("Block " + email, [
+    { name: "scope", label: "Block scope", type: "select", options: [
+      ["email", "Block this person (" + email + ")"],
+      ["domain", "Block the whole domain (" + domain + ")"]
+    ], help: "A domain block stops campaign sends to everyone at " + domain + ". The sender address is also suppressed either way." },
+    { name: "reason", label: "Reason (optional)", placeholder: "Not interested, asked to stop, spam" },
+    { name: "thread_action", label: "Thread", type: "select", options: threadOptions }
+  ], function (d) {
+    var kind = d.scope === "domain" ? "domain" : "email";
+    var value = kind === "domain" ? domain : email;
+    return api("/api/blocklist", { method: "POST", body: {
+      kind: kind, value: value,
+      reason: d.reason || "Blocked from Unibox", source: "unibox"
+    } }).then(function () {
+      return safe(api("/api/suppressions", { method: "POST", body: { email: email, reason: "manual", source: "unibox_block" } }), null);
+    }).then(function () {
+      if (!threadId || d.thread_action === "keep") return null;
+      if (source === "inbox") {
+        if (d.thread_action === "delete") return safe(api("/api/inbox/" + threadId, { method: "DELETE" }), null);
+        return null;
+      }
+      return safe(api("/api/inbox2/threads/" + threadId + "/action", { method: "POST", body: { action: d.thread_action } }), null);
+    }).then(function () {
+      toast(kind === "domain"
+        ? "Domain " + domain + " blocked. Future campaign sends to that domain will stop."
+        : email + " blocked. Future campaign sends to them will stop.", "success");
+      window._uniboxPaneHtml = "";
+      window._uniboxPaneFor = "";
+      render();
+    });
+  }, "Block");
+}
+window.uniboxBlockEmail = uniboxBlockEmail;
+function uniboxUnblockEmail(email, threadId) {
+  email = String(email || "").trim().toLowerCase();
+  var domain = uniboxDomainOf(email);
+  var matches = (window._uniboxBlocklist || []).filter(function (entry) {
+    var value = String(entry.value || "").toLowerCase();
+    return (entry.kind === "email" && value === email) || (entry.kind === "domain" && value === domain);
+  });
+  var describe = matches.length
+    ? matches.map(function (entry) { return entry.kind + " " + entry.value; }).join(", ")
+    : email;
+  confirmModal("Unblock " + email + "?",
+    "This removes the Block List entry (" + describe + ") and the sender suppression, so campaign sends to them can resume.",
+    "Unblock", function () {
+      var chain = Promise.resolve();
+      matches.forEach(function (entry) {
+        chain = chain.then(function () {
+          return safe(api("/api/blocklist/" + entry.id, { method: "DELETE" }), null);
+        });
+      });
+      return chain.then(function () {
+        return safe(api("/api/suppressions"), []);
+      }).then(function (suppressions) {
+        var hit = (suppressions || []).filter(function (s) { return String(s.email || "").toLowerCase() === email; })[0];
+        if (hit) return safe(api("/api/suppressions/" + hit.id, { method: "DELETE" }), null);
+        return null;
+      }).then(function () {
+        toast(email + " unblocked. Campaign sends to them can resume.", "success");
+        window._uniboxPaneHtml = "";
+        window._uniboxPaneFor = "";
+        render();
+      });
+    });
+}
+window.uniboxUnblockEmail = uniboxUnblockEmail;
+function uniboxBlockButton(email, threadId) {
+  var entry = uniboxBlockEntry(email);
+  if (entry) {
+    return badge("Blocked: " + entry.kind + " " + entry.value, "badge-red")
+      + ' <button class="btn-ghost btn-sm" onclick="uniboxUnblockEmail(' + q(email) + "," + q(threadId || "") + ')">Unblock</button>';
+  }
+  return '<button class="btn-danger btn-sm" onclick="uniboxBlockEmail(' + q(email) + "," + q(threadId || "") + "," + q("unibox") + ')">Block</button>';
+}
+if (!window._uniboxKeysBound) {
+  window._uniboxKeysBound = true;
+  document.addEventListener("keydown", function (e) {
+    if (typeof section === "undefined" || section !== "unibox") return;
+    var target = e.target || {};
+    var tag = String(target.tagName || "").toLowerCase();
+    if (tag === "input" || tag === "textarea" || tag === "select" || target.isContentEditable) return;
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    var key = String(e.key || "").toLowerCase();
+    var threads = filteredUniboxThreads();
+    if (!threads.length) return;
+    var index = -1;
+    threads.forEach(function (t, i) { if (String(t.id) === String(window._uniboxSelectedId)) index = i; });
+    if (key === "j" || key === "k") {
+      e.preventDefault();
+      var next = key === "j" ? Math.min(threads.length - 1, index + 1) : Math.max(0, index - 1);
+      if (index < 0) next = 0;
+      uniboxOpen(threads[next].id);
+    } else if (key === "e" && index >= 0) {
+      e.preventDefault();
+      uniboxAction(threads[index].id, "archive");
+    } else if (key === "r" && index >= 0) {
+      e.preventDefault();
+      uniboxReply(threads[index].id);
+    }
+  });
 }
 function uniboxAction(id, action) {
   api("/api/inbox2/threads/" + id + "/action", { method: "POST", body: { action: action } }).then(function () {
@@ -1133,15 +1366,43 @@ function uniboxCompose() {
   }, "Send email");
 }
 function uniboxOpen(id) {
-  api("/api/inbox2/threads/" + id).then(function (data) {
+  window._uniboxSelectedId = id;
+  paintUniboxList();
+  var pane = el("unibox-pane");
+  if (pane && window._uniboxPaneFor !== String(id)) {
+    pane.innerHTML = '<p class="muted">Loading thread…</p>';
+  }
+  Promise.all([
+    api("/api/inbox2/threads/" + id),
+    window._uniboxBlocklist.length ? Promise.resolve(window._uniboxBlocklist)
+      : safe(api("/api/blocklist?limit=1000"), [])
+  ]).then(function (parts) {
+    var data = parts[0] || {};
+    if (Array.isArray(parts[1])) window._uniboxBlocklist = parts[1];
     var t = data.thread || {};
+    var lead = data.lead || {};
+    var senderEmail = t.lead_email || lead.email || "";
+    var leadName = ((lead.first_name || "") + " " + (lead.last_name || "")).trim();
     var msgs = (data.messages || []).map(function (m) {
       var who = String(m.direction || "").indexOf("outbound") === 0 ? "You" : (m.from_name || m.from_email || "Lead");
-      return '<div class="card"><div class="row"><span class="strong">' + esc(who) + '</span>' + statusBadge(m.classification || "unclassified")
+      return '<div class="msg"><div class="row"><span class="strong">' + esc(who) + "</span>" + statusBadge(m.classification || "unclassified")
         + '<span class="muted">' + fmtDate(m.received_at) + '</span></div><p class="pre-wrap">' + esc(m.body || "") + "</p></div>";
     }).join("");
-    var notes = (data.notes || []).map(function (n) { return '<p class="pre-wrap">' + esc(n.body) + ' <span class="muted">' + fmtDate(n.created_at) + "</span></p>"; }).join("");
-    var html = '<p class="muted">' + esc(t.lead_email || "") + " · " + esc(t.subject || "") + "</p>" + msgs
+    var notes = (data.notes || []).map(function (n) {
+      return '<p class="pre-wrap">' + esc(n.body) + ' <span class="muted">' + fmtDate(n.created_at) + "</span></p>";
+    }).join("");
+    var timeline = (data.timeline || []).slice(0, 8).map(function (event) {
+      return '<div class="kv"><span>' + esc(String(event.type || "activity").replace(/_/g, " ")) + '</span><span class="muted">' + fmtDate(event.created_at) + "</span></div>";
+    }).join("");
+    var html = '<div class="row"><span class="strong" style="font-size:17px">' + esc(t.subject || "(no subject)") + "</span>"
+      + '<span class="spacer"></span>' + statusBadge(t.classification || t.label || "unclassified") + "</div>"
+      + '<p class="muted">' + esc(leadName ? leadName + " · " : "") + esc(senderEmail)
+      + (lead.company ? " · " + esc(lead.company) : "")
+      + (lead.title ? " · " + esc(lead.title) : "")
+      + (t.assigned_to ? " · Assigned to " + esc(t.assigned_to) : "") + "</p>"
+      + '<div class="row" style="margin:10px 0">' + uniboxBlockButton(senderEmail, id)
+      + '<span class="muted">Blocking stops future campaign sends. Unblock here or in Deliverability Pro, Rules and blocklist.</span></div>'
+      + (msgs || '<p class="muted">No messages in this thread yet.</p>')
       + '<div class="row" style="margin:14px 0">'
       + '<button class="btn btn-sm" onclick="uniboxReply(' + q(id) + ')">Reply</button>'
       + '<button class="btn-ghost btn-sm" onclick="uniboxReplyAll(' + q(id) + ')">Reply all</button>'
@@ -1151,15 +1412,33 @@ function uniboxOpen(id) {
       + '<button class="btn-ghost btn-sm" onclick="uniboxNote(' + q(id) + ')">Add note</button>'
       + '<button class="btn-ghost btn-sm" onclick="uniboxRemind(' + q(id) + ')">Remind me</button>'
       + '<button class="btn-ghost btn-sm" onclick="uniboxAssociate(' + q(id) + ')">Associate to lead</button>'
-      + '<button class="btn-ghost btn-sm" onclick="uniboxAction(' + q(id) + ',\\'star\\')">Star</button>'
-      + '<button class="btn-ghost btn-sm" onclick="uniboxAction(' + q(id) + ',\\'archive\\')">Archive</button>'
-      + '<button class="btn-ghost btn-sm" onclick="uniboxAction(' + q(id) + ',\\'trash\\')">Trash</button>'
-      + '<button class="btn-ghost btn-sm" onclick="uniboxAgentToggle(' + q(id) + ',' + (t.ai_agent_enabled ? "false" : "true") + ')">'
+      + '<button class="btn-ghost btn-sm" onclick="uniboxThreadAction(' + q(id) + "," + q("star") + ')">Star</button>'
+      + '<button class="btn-ghost btn-sm" onclick="uniboxThreadAction(' + q(id) + "," + q("archive") + ')">Archive</button>'
+      + '<button class="btn-ghost btn-sm" onclick="uniboxThreadAction(' + q(id) + "," + q("trash") + ')">Trash</button>'
+      + '<button class="btn-ghost btn-sm" onclick="uniboxAgentToggle(' + q(id) + "," + (t.ai_agent_enabled ? "false" : "true") + ')">'
       + (t.ai_agent_enabled ? "Turn AI agent off" : "Turn AI agent on") + "</button></div>"
       + (notes ? "<h3>Notes</h3>" + notes : "")
-      + '<div class="row"><button class="btn-ghost" onclick="closeForm()">Close</button></div>';
-    openModal(t.subject || "Thread", html, true);
+      + (timeline ? "<h3>Lead activity</h3>" + timeline : "")
+      + '<p class="help">Keyboard: J and K move between threads, E archives, R replies. AI drafts always wait for your approval unless a reply rule explicitly sends them.</p>';
+    window._uniboxPaneHtml = html;
+    window._uniboxPaneFor = String(id);
+    var target = el("unibox-pane");
+    if (target) target.innerHTML = html;
+    else openModal(t.subject || "Thread", html + '<div class="row"><button class="btn-ghost" onclick="closeForm()">Close</button></div>', true);
     api("/api/inbox2/threads/" + id + "/action", { method: "POST", body: { action: "read" } }).catch(function () {});
+    var cached = window._uniboxThreads.filter(function (x) { return String(x.id) === String(id); })[0];
+    if (cached && cached.unread_count) { cached.unread_count = 0; paintUniboxList(); }
+  }).catch(function (e) { toast(e.message, "error"); });
+}
+function uniboxThreadAction(id, action) {
+  api("/api/inbox2/threads/" + id + "/action", { method: "POST", body: { action: action } }).then(function () {
+    toast(action === "archive" ? "Thread archived." : action === "trash" ? "Thread moved to trash." : "Thread updated.", "success");
+    if (action === "archive" || action === "trash") {
+      window._uniboxPaneHtml = "";
+      window._uniboxPaneFor = "";
+      window._uniboxSelectedId = "";
+    }
+    render();
   }).catch(function (e) { toast(e.message, "error"); });
 }
 function uniboxReplyForm(id, mode, title) {
@@ -1248,52 +1527,107 @@ function uniboxNewRule() {
       .then(function () { toast("Reply rule created.", "success"); });
   }, "Create rule");
 }
+function paintUniboxList() {
+  var list = el("unibox-threads");
+  if (!list) return;
+  var threads = filteredUniboxThreads();
+  var count = el("unibox-count");
+  if (count) {
+    count.textContent = "Showing " + threads.length + " of " + window._uniboxThreads.length + " threads in "
+      + (UNIBOX_FOLDERS.filter(function (f) { return f[0] === window._uniboxFolder; })[0] || ["", "Inbox"])[1];
+  }
+  if (!window._uniboxThreads.length) {
+    list.innerHTML = '<div style="padding:18px">' + emptyState("No threads here", "Replies and conversations in this folder will appear here. Compose a new email or check another folder.", "") + "</div>";
+    return;
+  }
+  if (!threads.length) {
+    list.innerHTML = '<div style="padding:18px">' + emptyState("No threads match", "No thread matches the current search, label and blocked filters.",
+      '<button class="btn-ghost" onclick="clearUniboxFilters()">Clear filters</button>') + "</div>";
+    return;
+  }
+  list.innerHTML = threads.map(function (t) {
+    var name = [t.contact_first_name, t.contact_last_name].filter(Boolean).join(" ") || t.lead_email || "Unknown sender";
+    var blocked = uniboxBlockEntry(t.lead_email);
+    var active = String(t.id) === String(window._uniboxSelectedId);
+    return '<div class="thread-item' + (active ? " active" : "") + (t.unread_count ? " unread" : "") + '">'
+      + '<input type="checkbox" class="thread-check" aria-label="Select thread from ' + esc(t.lead_email || name) + '"'
+      + (window._uniboxSelected[t.id] ? " checked" : "") + ' onchange="uniboxToggle(' + q(t.id) + ',this)">'
+      + '<button type="button" style="border:0;background:transparent;padding:0;text-align:left;font:inherit;color:inherit;width:calc(100% - 30px);white-space:normal" onclick="uniboxOpen(' + q(t.id) + ')">'
+      + '<span class="thread-top"><span class="thread-name">' + (t.unread_count ? '<span class="unread-dot" aria-label="Unread"></span> ' : "")
+      + esc(name) + '</span><span class="thread-time">' + fmtDate(t.latest_at) + "</span></span>"
+      + '<span class="thread-subject" style="display:block">' + esc(t.subject || "(no subject)") + "</span>"
+      + '<span class="thread-snippet" style="display:block">' + esc(String(t.preview || "").slice(0, 120)) + "</span>"
+      + '<span style="display:block;margin-top:7px">' + statusBadge(t.classification || t.label || "unclassified")
+      + (t.contact_company ? ' <span class="muted">' + esc(t.contact_company) + "</span>" : "")
+      + (t.unread_count ? " " + badge(t.unread_count + " unread", "badge-blue") : "")
+      + (t.has_draft ? " " + badge("Draft", "badge-gray") : "")
+      + (t.starred ? " " + badge("Starred", "badge-amber") : "")
+      + (blocked ? " " + badge("Blocked", "badge-red") : "")
+      + "</span></button></div>";
+  }).join("");
+}
+function paintUnibox() {
+  var rail = el("unibox-rail");
+  if (!rail) return;
+  var labelCounts = {};
+  window._uniboxThreads.forEach(function (t) {
+    var label = t.classification || t.label || "unclassified";
+    labelCounts[label] = (labelCounts[label] || 0) + 1;
+  });
+  var labels = Object.keys(labelCounts).sort();
+  var blockedCount = window._uniboxThreads.filter(function (t) { return uniboxBlockEntry(t.lead_email); }).length;
+  rail.innerHTML = '<div class="folder-rail"><h3>Folders</h3>' + UNIBOX_FOLDERS.map(function (f) {
+    var n = window._uniboxCounts[f[0]];
+    return '<button type="button" class="folder-btn' + (window._uniboxFolder === f[0] ? " active" : "") + '" onclick="uniboxSetFolder(' + q(f[0]) + ')">'
+      + "<span>" + esc(f[1]) + '</span>' + (n == null ? "" : '<span class="folder-count">' + n + "</span>") + "</button>";
+  }).join("")
+    + "<h3>Labels</h3>"
+    + (labels.length ? labels.map(function (label) {
+        return '<button type="button" class="folder-btn' + (window._uniboxLabel === label ? " active" : "") + '" onclick="uniboxSetLabel(' + q(label) + ')">'
+          + "<span>" + esc(String(label).replace(/_/g, " ")) + '</span><span class="folder-count">' + labelCounts[label] + "</span></button>";
+      }).join("") : '<p class="muted" style="margin:0 6px">No labels in this folder yet.</p>')
+    + "<h3>Block List</h3>"
+    + '<button type="button" class="folder-btn' + (window._uniboxBlockedOnly ? " active" : "") + '" onclick="uniboxToggleBlockedOnly()">'
+    + '<span>Blocked senders</span><span class="folder-count">' + blockedCount + "</span></button>"
+    + '<button type="button" class="folder-btn" onclick="go(' + q("deliverability-pro") + ')"><span>Manage Block List</span></button>'
+    + "</div>";
+  var chips = [];
+  if (window._uniboxFolder !== "inbox") {
+    chips.push({ label: "Folder: " + (UNIBOX_FOLDERS.filter(function (f) { return f[0] === window._uniboxFolder; })[0] || ["", window._uniboxFolder])[1],
+      clear: "uniboxSetFolder('inbox')" });
+  }
+  if (window._uniboxSearch) chips.push({ label: "Search: " + window._uniboxSearch, clear: "clearUniboxSearch()" });
+  if (window._uniboxLabel) chips.push({ label: "Label: " + String(window._uniboxLabel).replace(/_/g, " "), clear: "uniboxSetLabel(window._uniboxLabel)" });
+  if (window._uniboxBlockedOnly) chips.push({ label: "Blocked senders only", clear: "uniboxToggleBlockedOnly()" });
+  el("unibox-chips").innerHTML = filterChips(chips, "clearUniboxFilters()");
+  paintUniboxBulk();
+  paintUniboxList();
+  var pane = el("unibox-pane");
+  if (pane && !window._uniboxPaneHtml) {
+    pane.innerHTML = emptyState("Select a thread", "Choose a conversation to read it here. Reply, snooze, assign a label, or block the sender so future campaign sends stop.", "");
+  }
+}
 function viewUnibox() {
   loading("Unibox");
   var folder = window._uniboxFolder || "inbox";
   var path = "/api/inbox2/threads?folder=" + encodeURIComponent(folder) + "&limit=100"
-    + (window._uniboxSearch ? "&search=" + encodeURIComponent(window._uniboxSearch) : "");
+    + (window._uniboxServerSearch ? "&search=" + encodeURIComponent(window._uniboxServerSearch) : "");
   Promise.all([
     api(path),
     api("/api/reply-agent/replies?status=pending&limit=50").catch(function () { return { data: [] }; }),
     api("/api/reply-agent/rules").catch(function () { return []; }),
-    api("/api/inbox2/templates").catch(function () { return []; })
+    api("/api/inbox2/templates").catch(function () { return []; }),
+    safe(api("/api/blocklist?limit=1000"), [])
   ]).then(function (parts) {
     var result = parts[0] || {};
-    var counts = result.counts || {};
+    window._uniboxThreads = result.data || [];
+    window._uniboxCounts = result.counts || {};
+    window._uniboxBlocklist = parts[4] || [];
     var pending = (parts[1] && parts[1].data) || [];
     var rules = parts[2] || [];
     var templates = parts[3] || [];
-    var folderBar = '<div class="row" style="margin-bottom:14px">'
-      + uniboxFolderBtn("inbox", "Inbox", counts) + uniboxFolderBtn("others", "Others", counts)
-      + uniboxFolderBtn("scheduled", "Scheduled", counts) + uniboxFolderBtn("sent", "Sent", counts)
-      + uniboxFolderBtn("starred", "Starred", counts) + uniboxFolderBtn("archive", "Archive", counts)
-      + uniboxFolderBtn("drafts", "Drafts", counts) + uniboxFolderBtn("trash", "Trash", counts)
-      + '<span class="spacer"></span>'
-      + '<input id="unibox-search" style="max-width:260px" placeholder="Search threads" value="' + esc(window._uniboxSearch || "") + '">'
-      + '<button class="btn-ghost btn-sm" onclick="uniboxSearch()">Search</button></div>';
-    var bulkBar = '<div class="row" style="margin-bottom:14px"><span class="muted">Selected threads:</span>'
-      + '<button class="btn-ghost btn-sm" onclick="uniboxBulk(\\'read\\')">Mark read</button>'
-      + '<button class="btn-ghost btn-sm" onclick="uniboxBulk(\\'archive\\')">Archive</button>'
-      + '<button class="btn-ghost btn-sm" onclick="uniboxBulk(\\'move_to_inbox\\')">Move to inbox</button>'
-      + '<button class="btn-ghost btn-sm" onclick="uniboxBulk(\\'trash\\')">Trash</button></div>';
-    var rows = (result.data || []).map(function (t) {
-      var name = [t.contact_first_name, t.contact_last_name].filter(Boolean).join(" ") || t.lead_email || "Unknown sender";
-      return "<tr><td><input type=\\"checkbox\\" style=\\"width:auto\\" onchange=\\"uniboxToggle(" + q(t.id) + ",this)\\"></td>"
-        + '<td><a href="#" onclick="uniboxOpen(' + q(t.id) + ');return false"><span class="strong">' + esc(name) + "</span></a>"
-        + '<div class="muted">' + esc(t.lead_email || "") + "</div></td>"
-        + "<td>" + esc(t.subject || "(no subject)") + '<div class="muted">' + esc(t.preview || "") + "</div></td>"
-        + "<td>" + statusBadge(t.classification || t.label || "unclassified")
-        + (t.unread_count ? " " + badge(t.unread_count + " unread", "badge-blue") : "")
-        + (t.has_draft ? " " + badge("Draft", "badge-gray") : "")
-        + (t.starred ? " " + badge("Starred", "badge-amber") : "") + "</td>"
-        + '<td class="muted">' + fmtDate(t.latest_at) + "</td>"
-        + '<td><div class="row-tight"><button class="btn-ghost btn-sm" onclick="uniboxOpen(' + q(t.id) + ')">Open</button>'
-        + '<button class="btn-ghost btn-sm" onclick="uniboxAction(' + q(t.id) + ',\\'archive\\')">Archive</button>'
-        + (folder === "others" ? '<button class="btn-ghost btn-sm" onclick="uniboxAction(' + q(t.id) + ',\\'move_to_inbox\\')">Move to inbox</button>' : "")
-        + (folder === "trash" ? '<button class="btn-ghost btn-sm" onclick="uniboxAction(' + q(t.id) + ',\\'restore\\')">Restore</button>' : "")
-        + "</div></td></tr>";
-    });
+    var interested = window._uniboxThreads.filter(function (t) { return (t.classification || t.label) === "interested"; }).length;
+    var blocked = window._uniboxThreads.filter(function (t) { return uniboxBlockEntry(t.lead_email); }).length;
     var agentRows = pending.map(function (r) {
       return "<tr><td>" + esc(r.to_email || "") + '<div class="muted">' + esc(r.subject || "") + "</div></td>"
         + '<td><span class="pre-wrap">' + esc(String(r.body || "").slice(0, 300)) + "</span>"
@@ -1303,22 +1637,45 @@ function viewUnibox() {
         + '<button class="btn-ghost btn-sm" onclick="uniboxAgentReject(' + q(r.id) + ')">Reject</button></div></td></tr>';
     });
     var ruleRows = rules.map(function (r) {
-      return "<tr><td><span class=\\"strong\\">" + esc(r.name) + "</span></td><td>" + statusBadge(r.send_mode || "draft")
+      return '<tr><td><span class="strong">' + esc(r.name) + "</span></td><td>" + statusBadge(r.send_mode || "draft")
         + "</td><td>" + esc((r.labels || []).join(", ") || "Any label") + "</td>"
         + '<td class="muted">' + (r.enabled ? "On" : "Off") + "</td></tr>";
     });
-    shell(head("Unibox", "Every reply thread across your mailboxes, with drafts, scheduling and the AI reply agent queue.",
+    shell(head("Unibox", "Every reply thread across your mailboxes, with drafts, scheduling, blocking and the AI reply agent queue.",
       '<button class="btn" onclick="uniboxCompose()">Compose</button>'
       + '<button class="btn-ghost" onclick="uniboxNewRule()">New AI reply rule</button>')
-      + folderBar + bulkBar
-      + table(["Select", "Lead", "Thread", "Status", "Latest", "Actions"], rows)
+      + kpiRow([
+        kpiCard("Inbox threads", window._uniboxCounts.inbox == null ? window._uniboxThreads.length : window._uniboxCounts.inbox, "In the inbox folder", ""),
+        kpiCard("Unread replies", result.unread_count || 0, "Waiting in your inbox", "blue"),
+        kpiCard("Interested", interested, "In the threads shown", "green"),
+        kpiCard("AI drafts pending", pending.length, "Waiting for your approval", "amber"),
+        kpiCard("Blocked senders", blocked, window._uniboxBlocklist.length + " Block List entries in total", "rose", "uniboxToggleBlockedOnly()")
+      ])
+      + '<div id="unibox-chips"></div><div id="unibox-bulk"></div>'
+      + '<div class="unibox-layout"><div id="unibox-rail"></div>'
+      + '<div class="thread-list"><div class="thread-list-head">'
+      + searchBox("unibox-search", "Search threads", window._uniboxSearch, "uniboxSearchInput(this)", "clearUniboxSearch()")
+      + '<div class="row"><span class="result-count" id="unibox-count"></span><span class="spacer"></span>'
+      + '<button class="btn-ghost btn-sm" onclick="uniboxSearch()">Search all mail</button></div></div>'
+      + '<div class="thread-items" id="unibox-threads"></div></div>'
+      + '<div class="thread-pane" id="unibox-pane">' + (window._uniboxPaneHtml || "") + "</div></div>"
       + '<h2 class="section-title">AI agent approval queue</h2>'
       + '<p class="sub" style="margin-bottom:12px">Agent drafts wait here for your approval before anything is sent.</p>'
-      + table(["To", "Draft", "Created", "Actions"], agentRows)
+      + (agentRows.length ? table(["To", "Draft", "Created", "Actions"], agentRows)
+          : emptyState("No drafts waiting", "When the AI reply agent drafts a response, it waits here for approval before anything is sent.", ""))
       + '<h2 class="section-title">AI reply rules</h2>'
-      + table(["Rule", "Send mode", "Trigger labels", "State"], ruleRows)
+      + (ruleRows.length ? table(["Rule", "Send mode", "Trigger labels", "State"], ruleRows)
+          : emptyState("No reply rules yet", "Create a rule to draft replies for a label. Draft-for-approval is the default and recommended mode.",
+              '<button class="btn" onclick="uniboxNewRule()">New AI reply rule</button>'))
       + '<p class="muted" style="margin-top:14px">' + templates.length + " reply templates saved. "
       + (result.unread_count || 0) + " unread replies in your inbox.</p>");
+    paintUnibox();
+    var selected = window._uniboxThreads.filter(function (t) { return String(t.id) === String(window._uniboxSelectedId); })[0];
+    if (selected && window._uniboxPaneFor !== String(selected.id)) uniboxOpen(selected.id);
+    else if (!selected && window._uniboxThreads.length && !window._uniboxPaneHtml) {
+      var first = filteredUniboxThreads()[0];
+      if (first) uniboxOpen(first.id);
+    }
   }).catch(function (e) { failView("Unibox", e); });
 }
 registerSection("unibox", "Unibox", viewUnibox);
