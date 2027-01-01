@@ -153,6 +153,14 @@ const CONTRACT_PATHS = [
   "/api/provisioning/orders/:id/dns/plan",
   "/api/provisioning/orders/:id/dns/apply",
   "/api/provisioning/orders/:id/mailboxes",
+  "/api/mailboxes/import-csv",
+  "/api/mailboxes/import-retry",
+  "/api/mailboxes/oauth-queue",
+  "/api/mailboxes/oauth-queue/:id/start",
+  "/api/mailboxes/oauth-queue/:id/skip",
+  "/api/mailboxes/oauth-queue/:id/retry",
+  "/api/mailboxes/oauth-queue/:id/fail",
+  "/api/mailboxes/oauth-admin-consent-url",
 ];
 
 function contractRegex(path) {

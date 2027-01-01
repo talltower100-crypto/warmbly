@@ -486,6 +486,7 @@ button.badge-toggle.on{background:#dcfce7;color:#166534}
 button.badge-toggle.off{background:#f1f5f9;color:#475569}
 button.badge-toggle:hover{border-color:currentColor}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important;scroll-behavior:auto!important}.skeleton{animation:none}}
+.progress-track{height:8px;border-radius:999px;background:var(--line,#e2e8f0);overflow:hidden;margin-top:6px}.progress-fill{height:100%;background:var(--accent,#6d28d9);border-radius:999px;transition:width .2s ease}
 </style>
 </head>
 <body>
@@ -3611,11 +3612,14 @@ function acctSendTest(id) {
 }
 function providerPicker() {
   var rows = [
-    ["google", "G", "Google / Gmail", "Connect Google Workspace or Gmail with OAuth, or an app password."],
-    ["microsoft", "M", "Microsoft / Outlook", "Connect Microsoft 365 or Outlook with OAuth, or an app password."],
-    ["smtp", "@", "SMTP / IMAP", "Any provider with SMTP sending and IMAP sync, using an app password."],
-    ["bulk", icon("upload", 18), "Bulk import / connect", "Import many SMTP / IMAP accounts at once from a CSV file."],
-    ["zoho", "Z", "Zoho Mail", "Connect Zoho with its SMTP and IMAP servers pre-filled."],
+    ["google", "G", "Google / Gmail", "Connect one Google Workspace or Gmail account with OAuth, or an app password."],
+    ["bulk-google", icon("upload", 18), "Bulk Google (OAuth)", "Sheet of Google email addresses, no passwords. Sign in and approve one account at a time, progress saved."],
+    ["microsoft", "M", "Microsoft / Outlook", "Connect one Microsoft 365 or Outlook account with OAuth, or an app password."],
+    ["bulk-microsoft", icon("upload", 18), "Bulk Microsoft (OAuth)", "Sheet of Microsoft email addresses, no passwords. Sign in and approve one account at a time, progress saved."],
+    ["smtp", "@", "SMTP / IMAP", "Connect one account from any provider with SMTP sending and IMAP sync, using an app password."],
+    ["bulk", icon("upload", 18), "Bulk SMTP / IMAP (CSV/XLSX)", "Sheet with hosts, usernames, and app passwords. Accounts are added and connection tested one at a time."],
+    ["zoho", "Z", "Zoho Mail", "Connect one Zoho account with its SMTP and IMAP servers pre-filled."],
+    ["bulk-zoho", icon("upload", 18), "Bulk Zoho (CSV/XLSX)", "Sheet of Zoho accounts with app passwords. Zoho servers are pre-filled when hosts are blank."],
     ["dfy", icon("mail", 18), "Buy DFY inboxes", "Order done-for-you domains and inboxes, set up with DNS and warmup."]
   ];
   openModal("Choose your email provider", '<p class="sub" style="margin-bottom:16px">Pick where this inbox lives. Warmup can start as soon as it connects, and credentials are encrypted and never shown again.</p>'
@@ -3630,6 +3634,9 @@ function providerPicker() {
 function chooseProvider(kind) {
   if (kind === "dfy") { closeForm(); go("provisioning"); return; }
   if (kind === "bulk") { bulkImportModal(); return; }
+  if (kind === "bulk-zoho") { bulkImportModal("zoho"); return; }
+  if (kind === "bulk-microsoft") { oauthQueueModal("microsoft"); return; }
+  if (kind === "bulk-google") { oauthQueueModal("google"); return; }
   newMailbox(kind);
 }
 function acctParseCsv(text) {
@@ -3660,64 +3667,367 @@ function acctParseCsv(text) {
     return obj;
   });
 }
-function bulkImportModal() {
-  openModal("Bulk import accounts",
-    '<p class="sub">Paste or upload a CSV with a header row: <strong>email, display_name, smtp_host, smtp_port, imap_host, imap_port, username, password, daily_cap</strong>. '
-    + "Passwords are encrypted on import and never shown again. Warmup starts for imported accounts.</p>"
-    + '<label>CSV file</label><input id="bulk-file" type="file" accept=".csv,text/csv" onchange="bulkImportFile(this)">'
-    + '<label>Or paste CSV</label><textarea id="bulk-csv" rows="8" placeholder="email,display_name,smtp_host,smtp_port,imap_host,imap_port,username,password"></textarea>'
+function bulkProviderOf(r) {
+  var named = String(r.provider || "").toLowerCase().replace(/[\s-]+/g, "_");
+  var aliases = { microsoft: "microsoft", outlook: "microsoft", office365: "microsoft", office_365: "microsoft",
+    m365: "microsoft", microsoft_365: "microsoft", exchange: "microsoft", hotmail: "microsoft",
+    google: "google", gmail: "google", workspace: "google", google_workspace: "google",
+    zoho: "zoho", smtp: "smtp", imap: "smtp", custom: "smtp", other: "smtp" };
+  if (aliases[named]) return aliases[named];
+  var hosts = String(r.smtp_host || "") + " " + String(r.imap_host || "");
+  if (/office365|outlook/i.test(hosts)) return "microsoft";
+  if (/gmail|google/i.test(hosts)) return "google";
+  if (/zoho/i.test(hosts)) return "zoho";
+  var domain = String(r.email || "").split("@")[1] || "";
+  domain = domain.toLowerCase();
+  if (domain === "gmail.com" || domain === "googlemail.com") return "google";
+  if (["outlook.com", "hotmail.com", "live.com", "msn.com"].indexOf(domain) >= 0) return "microsoft";
+  if (domain.indexOf("zoho.") === 0) return "zoho";
+  return "smtp";
+}
+function bulkProviderLabel(key) {
+  return { microsoft: "Microsoft / Outlook", google: "Google / Gmail", zoho: "Zoho", smtp: "SMTP / IMAP" }[key] || key;
+}
+function bulkPresetHost(r) {
+  if (r.smtp_host) return r.smtp_host;
+  return { microsoft: "smtp.office365.com", google: "smtp.gmail.com", zoho: "smtp.zoho.com" }[bulkProviderOf(r)] || "Recorded only";
+}
+function bulkImportModal(providerHint) {
+  window._bulkFilePayload = null;
+  window._bulkStop = false;
+  openModal(providerHint === "zoho" ? "Bulk Zoho import" : "Bulk SMTP / IMAP import",
+    '<p class="sub">Upload a CSV or XLSX file, or paste CSV, with a header row: <strong>email, provider, display_name, smtp_host, smtp_port, imap_host, imap_port, username, password, daily_cap</strong>. '
+    + "Provider can be microsoft, google, zoho, or smtp. Leave hosts and ports blank for Microsoft, Google, and Zoho accounts and they are filled in for you, and the username defaults to the email address. "
+    + (providerHint === "zoho" ? "For Zoho rows, set provider to zoho and use a Zoho app password. " : "")
+    + "Accounts are added and connection tested one at a time, and warmup starts for the ones that pass.</p>"
+    + '<p class="sub">For Microsoft and Google accounts, use an app password, not the main account password. Basic authentication may be disabled by the tenant or account settings, in which case the connection test will fail with the reason shown and you can connect that account with OAuth instead. '
+    + "Bulk import uses app passwords over SMTP and IMAP because OAuth consent has to be given one account at a time.</p>"
+    + '<p class="sub">Passwords are encrypted on import and never shown again.</p>'
+    + '<div class="row" style="margin-bottom:12px"><button class="btn-ghost btn-sm" onclick="bulkImportTemplate()">Download CSV template</button></div>'
+    + '<label>CSV or XLSX file</label><input id="bulk-file" type="file" accept=".csv,.xlsx,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" onchange="bulkImportFile(this)">'
+    + '<div id="bulk-file-status" class="muted" style="margin-top:6px"></div>'
+    + '<label>Or paste CSV</label><textarea id="bulk-csv" rows="8" oninput="window._bulkFilePayload=null" placeholder="email,provider,display_name,smtp_host,smtp_port,imap_host,imap_port,username,password,daily_cap"></textarea>'
     + '<div id="bulk-preview"></div>'
+    + '<div id="bulk-progress"></div>'
     + '<div class="row" style="margin-top:18px"><button class="btn-ghost" onclick="bulkImportPreview()">Preview</button>'
-    + '<button class="btn" onclick="bulkImportSubmit()">Import accounts</button>'
+    + '<button class="btn" id="bulk-submit" onclick="bulkImportSubmit()">Import accounts</button>'
+    + '<button class="btn-ghost" id="bulk-stop" style="display:none" onclick="window._bulkStop=true">Stop after this account</button>'
     + '<button class="btn-ghost" onclick="providerPicker()">Back</button></div>', true);
+}
+function bulkImportTemplate() {
+  var lines = [
+    "email,provider,display_name,smtp_host,smtp_port,imap_host,imap_port,username,password,daily_cap",
+    "you@yourcompany.com,microsoft,Your Name,,,,,,your-app-password,30",
+    "you@yourcompany.com,google,Your Name,,,,,,your-app-password,30",
+    "you@yourcompany.com,smtp,Your Name,smtp.yourcompany.com,587,imap.yourcompany.com,993,you@yourcompany.com,your-app-password,30"
+  ];
+  var blob = new Blob([lines.join(NL) + NL], { type: "text/csv" });
+  var a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = "mailbox-import-template.csv";
+  a.click();
+  URL.revokeObjectURL(a.href);
 }
 function bulkImportFile(input) {
   var file = input.files && input.files[0];
   if (!file) return;
-  file.text().then(function (text) {
-    var area = el("bulk-csv");
-    if (area) area.value = text;
+  var status = el("bulk-file-status");
+  var isXlsx = String(file.name || "").toLowerCase().slice(-5) === ".xlsx";
+  var reader = new FileReader();
+  reader.onload = function () {
+    if (isXlsx) {
+      var bytes = new Uint8Array(reader.result);
+      var bin = "";
+      for (var i = 0; i < bytes.length; i += 8192) {
+        bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 8192));
+      }
+      window._bulkFilePayload = { file_base64: btoa(bin), filename: file.name };
+      if (el("bulk-csv")) el("bulk-csv").value = "";
+    } else {
+      window._bulkFilePayload = null;
+      if (el("bulk-csv")) el("bulk-csv").value = String(reader.result || "");
+    }
+    if (status) status.textContent = "Selected file: " + file.name;
     bulkImportPreview();
-  }).catch(function () { toast("That file could not be read. Paste the CSV instead.", "error"); });
+  };
+  reader.onerror = function () { toast("That file could not be read. Paste the CSV instead.", "error"); };
+  if (isXlsx) reader.readAsArrayBuffer(file); else reader.readAsText(file);
 }
-function bulkImportPreview() {
-  var rows = acctParseCsv(el("bulk-csv") ? el("bulk-csv").value : "");
-  var box = el("bulk-preview");
-  if (!box) return rows;
-  if (!rows.length) {
-    box.innerHTML = '<div class="error">Add CSV with a header row and at least one account.</div>';
-    return rows;
-  }
+function bulkPreviewTable(rows) {
   var seen = {};
   var preview = rows.slice(0, 20).map(function (r) {
     var email = String(r.email || "").toLowerCase();
-    var problem = "";
-    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) problem = "Invalid email address";
-    else if (seen[email]) problem = "Duplicate in this file";
-    else if (acctState().all.some(function (m) { return m.email.toLowerCase() === email; })) problem = "Already connected";
+    var problem = r.error ? String(r.error).replace(/_/g, " ") : "";
+    if (!problem && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) problem = "Invalid email address";
+    else if (!problem && seen[email]) problem = "Duplicate in this file";
+    else if (!problem && acctState().all.some(function (m) { return m.email.toLowerCase() === email; })) problem = "Already connected";
     seen[email] = 1;
-    return "<tr><td>" + esc(email || "(blank)") + "</td><td>" + esc(r.smtp_host || "Recorded only") + "</td><td>"
+    var provider = r.provider && bulkProviderLabel(r.provider) ? r.provider : bulkProviderOf(r);
+    return "<tr><td>" + esc(email || "(blank)") + "</td><td>" + esc(bulkProviderLabel(provider)) + "</td><td>"
+      + esc(r.smtp_host || bulkPresetHost(r)) + "</td><td>"
       + (problem ? badge(problem, "badge-amber") : badge("Ready", "badge-green")) + "</td></tr>";
   });
-  box.innerHTML = '<p class="muted" style="margin-top:14px">' + rows.length + (rows.length === 1 ? " account" : " accounts")
+  return '<p class="muted" style="margin-top:14px">' + rows.length + (rows.length === 1 ? " account" : " accounts")
     + " found" + (rows.length > 20 ? ", showing the first 20" : "") + ".</p>"
-    + table(["Email", "SMTP host", "Status"], preview);
+    + table(["Email", "Provider", "SMTP host", "Status"], preview);
+}
+function bulkImportPreview() {
+  var box = el("bulk-preview");
+  if (window._bulkFilePayload) {
+    if (box) box.innerHTML = '<p class="muted" style="margin-top:14px">Reading the spreadsheet.</p>';
+    return api("/api/mailboxes/import-csv", { method: "POST",
+      body: { file_base64: window._bulkFilePayload.file_base64, filename: window._bulkFilePayload.filename, preview: true } })
+      .then(function (r) {
+        var rows = (r && r.preview) || [];
+        window._bulkPreviewCount = rows.length;
+        if (box) box.innerHTML = rows.length ? bulkPreviewTable(rows)
+          : '<div class="error">Add a file with a header row and at least one account.</div>';
+        return rows;
+      }).catch(function (e) {
+        if (box) box.innerHTML = '<div class="error">' + esc(e.message || e) + "</div>";
+        return [];
+      });
+  }
+  var rows = acctParseCsv(el("bulk-csv") ? el("bulk-csv").value : "");
+  if (!box) return rows;
+  if (!rows.length) {
+    box.innerHTML = '<div class="error">Add a CSV or XLSX file with a header row and at least one account.</div>';
+    return rows;
+  }
+  box.innerHTML = bulkPreviewTable(rows);
   return rows;
 }
-function bulkImportSubmit() {
-  var csv = el("bulk-csv") ? el("bulk-csv").value : "";
-  var rows = bulkImportPreview();
-  if (!rows.length) return;
-  api("/api/mailboxes/import-csv", { method: "POST", body: { csv: csv } }).then(function (r) {
-    var results = (r && r.results) || [];
-    var failed = results.filter(function (x) { return !x.ok; });
-    showResult("Bulk import finished", '<p class="sub">' + (r.created || 0) + " of " + results.length + " accounts imported"
-      + (failed.length ? ". These were skipped:" : ".") + "</p>"
-      + failed.map(function (f) {
-          return '<div class="kv"><span>' + esc(f.email || "(blank)") + '</span><span class="muted">'
-            + esc(String(f.error || "failed").replace(/_/g, " ")) + "</span></div>";
-        }).join(""));
+function bulkProgress(done, total, label) {
+  var box = el("bulk-progress");
+  if (!box) return;
+  var pct = total ? Math.round((done / total) * 100) : 0;
+  box.innerHTML = '<p class="muted" style="margin-top:14px">' + esc(label) + " (" + done + " of " + total + ")</p>"
+    + '<div class="progress-track"><div class="progress-fill" style="width:' + pct + '%"></div></div>';
+}
+function bulkResultRows(results) {
+  return results.map(function (f) {
+    var state = f.connection_ok === true ? badge("Connected, warmup on", "badge-green")
+      : f.connection_ok === false ? badge("Connection failed", "badge-amber")
+      : f.ok ? badge("Imported", "badge-green") : badge("Skipped", "badge-amber");
+    var retry = f.connection_ok === false && f.id
+      ? ' <button class="btn-ghost btn-sm" onclick="bulkRetryOne(' + q(f.id) + ', this)">Retry</button>' : "";
+    return '<div class="kv"><span>' + esc(f.email || "(blank)") + ' <span class="muted">'
+      + esc(bulkProviderLabel(f.provider || "smtp")) + "</span></span><span>" + state + retry
+      + (f.error ? '<div class="muted">' + esc(String(f.error).replace(/_/g, " ")) + "</div>" : "")
+      + "</span></div>";
+  }).join("");
+}
+function bulkRetryOne(id, btn) {
+  if (btn) { btn.disabled = true; btn.textContent = "Retrying"; }
+  api("/api/mailboxes/import-retry", { method: "POST", body: { ids: [id] } }).then(function (r) {
+    var row = ((r && r.results) || [])[0] || {};
+    if (row.connection_ok) toast("Connected. Warmup is on for " + (row.email || "that account") + ".", "success");
+    else toast("Still failing: " + String(row.error || "connection test failed").replace(/_/g, " "), "error");
     refreshAccounts();
+  }).catch(formError).then(function () { if (btn) { btn.disabled = false; btn.textContent = "Retry"; } });
+}
+function bulkImportSubmit() {
+  var submit = el("bulk-submit");
+  var stop = el("bulk-stop");
+  window._bulkStop = false;
+  var finish = function (results, total) {
+    if (submit) submit.disabled = false;
+    if (stop) stop.style.display = "none";
+    var connected = results.filter(function (r) { return r.connection_ok === true; }).length;
+    var failed = results.filter(function (r) { return r.connection_ok === false; });
+    var skipped = results.filter(function (r) { return !r.ok; }).length;
+    bulkProgress(results.length, total, "Import finished");
+    showResult("Bulk import finished",
+      '<p class="sub">' + connected + " connected with warmup on, " + failed.length
+      + " failed the connection test, " + skipped + " skipped, out of " + total + " accounts.</p>"
+      + bulkResultRows(results)
+      + (failed.length ? '<div class="row" style="margin-top:14px"><button class="btn-ghost" onclick="bulkRetryFailed()">Retry failed accounts</button></div>' : ""));
+    window._bulkFailedIds = failed.map(function (r) { return r.id; }).filter(Boolean);
+    refreshAccounts();
+  };
+  var run = function (total, makeBody) {
+    if (!total) { toast("Add a CSV or XLSX file with a header row and at least one account.", "error"); return; }
+    if (submit) submit.disabled = true;
+    if (stop) stop.style.display = "";
+    var results = [];
+    var step = function (index) {
+      if (index >= total || window._bulkStop) { finish(results, total); return; }
+      bulkProgress(index, total, "Adding and testing account " + (index + 1));
+      api("/api/mailboxes/import-csv", { method: "POST", body: makeBody(index) }).then(function (r) {
+        ((r && r.results) || []).forEach(function (row) { results.push(row); });
+        bulkProgress(index + 1, total, "Adding and testing accounts");
+        step(index + 1);
+      }).catch(function (e) {
+        results.push({ email: "", ok: false, error: String(e.message || e) });
+        step(index + 1);
+      });
+    };
+    step(0);
+  };
+  if (window._bulkFilePayload) {
+    var payload = window._bulkFilePayload;
+    api("/api/mailboxes/import-csv", { method: "POST",
+      body: { file_base64: payload.file_base64, filename: payload.filename, preview: true } })
+      .then(function (r) {
+        var total = (r && r.count) || 0;
+        run(total, function (index) {
+          return { file_base64: payload.file_base64, filename: payload.filename, offset: index, limit: 1 };
+        });
+      }).catch(formError);
+    return;
+  }
+  var rows = acctParseCsv(el("bulk-csv") ? el("bulk-csv").value : "");
+  run(rows.length, function (index) { return { rows: [rows[index]] }; });
+}
+function bulkRetryFailed() {
+  var ids = window._bulkFailedIds || [];
+  if (!ids.length) return;
+  api("/api/mailboxes/import-retry", { method: "POST", body: { ids: ids } }).then(function (r) {
+    var results = (r && r.results) || [];
+    showResult("Retry finished",
+      '<p class="sub">' + (r.connected || 0) + " connected with warmup on, " + (r.failed || 0) + " still failing.</p>"
+      + bulkResultRows(results.map(function (row) {
+          return { email: row.email, provider: row.provider, id: row.id, ok: row.ok,
+            connection_ok: row.connection_ok, error: row.error };
+        })));
+    window._bulkFailedIds = results.filter(function (row) { return row.connection_ok === false; })
+      .map(function (row) { return row.id; }).filter(Boolean);
+    refreshAccounts();
+  }).catch(formError);
+}
+function oauthQueueModal(provider) {
+  window._oqProvider = provider === "google" ? "google" : "microsoft";
+  window._oqFilePayload = null;
+  var isMs = window._oqProvider === "microsoft";
+  openModal("Bulk " + (isMs ? "Microsoft" : "Google") + " OAuth sign-in",
+    '<p class="sub">Upload or paste a list of ' + (isMs ? "Microsoft 365 or Outlook" : "Google Workspace or Gmail")
+    + " email addresses. No passwords go in the sheet. Accounts are connected one at a time: you sign in and approve consent for each account, "
+    + "Warmbly tests the connection, turns warmup on, and moves to the next account. You can pause, skip, retry, and resume later, progress is saved.</p>"
+    + '<label>Provider</label><select id="oq-provider" onchange="oauthQueueModal(this.value)">'
+    + '<option value="microsoft"' + (isMs ? " selected" : "") + ">Microsoft 365 / Outlook</option>"
+    + '<option value="google"' + (!isMs ? " selected" : "") + ">Google Workspace / Gmail</option></select>"
+    + '<label>CSV or XLSX file with an email column</label><input id="oq-file" type="file" accept=".csv,.xlsx,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" onchange="oauthQueueFile(this)">'
+    + '<div id="oq-file-status" class="muted" style="margin-top:6px"></div>'
+    + '<label>Or paste email addresses, one per line</label><textarea id="oq-emails" rows="6" oninput="window._oqFilePayload=null" placeholder="name@yourcompany.com"></textarea>'
+    + '<div class="row" style="margin-top:14px"><button class="btn" onclick="oauthQueueCreate()">Add to queue</button>'
+    + '<button class="btn-ghost" onclick="oauthQueueLoad()">Resume existing queue</button></div>'
+    + '<div id="oq-list" style="margin-top:16px"></div>'
+    + (isMs
+      ? '<h3 style="margin-top:20px">Microsoft 365 admin consent</h3>'
+        + '<p class="sub">If your tenant requires admin approval, a Microsoft 365 admin can grant consent once for the whole tenant. '
+        + "Enter the tenant domain, open the consent link, and approve. Each mailbox still signs in through the queue above, "
+        + "because consent alone does not create a sign-in token for every mailbox.</p>"
+        + '<label>Tenant domain or ID</label><input id="oq-tenant" type="text" placeholder="yourcompany.com">'
+        + '<div class="row" style="margin-top:10px"><button class="btn-ghost" onclick="oauthAdminConsent()">Open admin consent</button></div>'
+        + '<p class="help">Azure setup: register an app in Microsoft Entra ID, add the redirect URI shown in Settings, System and Providers, '
+        + "add delegated Microsoft Graph permissions Mail.Send, Mail.ReadWrite, User.Read, and offline_access, create a client secret, "
+        + "then paste the client ID and secret in Settings, System and Providers. Secrets are stored encrypted.</p>"
+      : '<h3 style="margin-top:20px">Google Workspace admin options</h3>'
+        + '<p class="sub">Each account signs in through the queue above. Domain-wide delegation is the admin alternative: a Google Workspace '
+        + "super admin authorizes a service account once in the Admin console, after which domain mailboxes can be added without individual sign-in. "
+        + "That path needs a service account key, which is not configured yet, so use the queue above for now.</p>"
+        + '<p class="help">Google setup: create an OAuth client in Google Cloud, add the redirect URI shown in Settings, System and Providers, '
+        + "enable the Gmail API, request the gmail.send and gmail.modify scopes, then paste the client ID and secret in Settings, System and Providers. "
+        + "Secrets are stored encrypted. For domain-wide delegation, authorize the service account client ID in Admin console, Security, API controls, "
+        + "Domain-wide delegation, with the same Gmail scopes.</p>")
+    + '<div class="row" style="margin-top:18px"><button class="btn-ghost" onclick="providerPicker()">Back</button></div>', true);
+  oauthQueueLoad();
+}
+function oauthQueueFile(input) {
+  var file = input.files && input.files[0];
+  if (!file) return;
+  var isXlsx = String(file.name || "").toLowerCase().slice(-5) === ".xlsx";
+  var reader = new FileReader();
+  reader.onload = function () {
+    if (isXlsx) {
+      var bytes = new Uint8Array(reader.result);
+      var bin = "";
+      for (var i = 0; i < bytes.length; i += 8192) {
+        bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 8192));
+      }
+      window._oqFilePayload = { file_base64: btoa(bin), filename: file.name };
+      if (el("oq-emails")) el("oq-emails").value = "";
+    } else {
+      window._oqFilePayload = null;
+      if (el("oq-emails")) el("oq-emails").value = String(reader.result || "");
+    }
+    var status = el("oq-file-status");
+    if (status) status.textContent = "Selected file: " + file.name;
+  };
+  reader.onerror = function () { toast("That file could not be read.", "error"); };
+  if (isXlsx) reader.readAsArrayBuffer(file); else reader.readAsText(file);
+}
+function oauthQueueCreate() {
+  var body = { provider: window._oqProvider };
+  if (window._oqFilePayload) {
+    body.file_base64 = window._oqFilePayload.file_base64;
+    body.filename = window._oqFilePayload.filename;
+  } else {
+    body.text = el("oq-emails") ? el("oq-emails").value : "";
+    if (!body.text.trim()) { toast("Add a file or paste email addresses first.", "error"); return; }
+  }
+  api("/api/mailboxes/oauth-queue", { method: "POST", body: body }).then(function (r) {
+    toast((r.total || 0) + " accounts in the queue.", "success");
+    oauthQueueLoad();
+  }).catch(formError);
+}
+function oauthQueueLoad() {
+  var box = el("oq-list");
+  if (!box) return;
+  api("/api/mailboxes/oauth-queue?provider=" + encodeURIComponent(window._oqProvider)).then(function (r) {
+    var items = (r && r.items) || [];
+    window._oqItems = items;
+    if (!items.length) {
+      box.innerHTML = '<p class="muted">No accounts queued yet. Add a list above to start.</p>';
+      return;
+    }
+    var counts = r.counts || {};
+    var done = counts.connected || 0;
+    var pct = items.length ? Math.round((done / items.length) * 100) : 0;
+    var next = items.filter(function (i) { return i.status === "pending" || i.status === "failed" || i.status === "in_progress"; })[0];
+    var rows = items.map(function (i) {
+      var state = i.status === "connected" ? badge("Connected, warmup on", "badge-green")
+        : i.status === "in_progress" ? badge("Sign-in started", "badge-blue")
+        : i.status === "failed" ? badge("Failed", "badge-amber")
+        : i.status === "skipped" ? badge("Skipped", "badge-gray")
+        : badge("Waiting", "badge-gray");
+      var actions = "";
+      if (i.status === "pending" || i.status === "failed" || i.status === "in_progress") {
+        actions = '<button class="btn btn-sm" onclick="oauthQueueStart(' + q(i.id) + ')">'
+          + (i.status === "pending" ? "Sign in" : "Retry sign-in") + "</button> "
+          + '<button class="btn-ghost btn-sm" onclick="oauthQueueSkip(' + q(i.id) + ')">Skip</button>';
+      } else if (i.status === "skipped") {
+        actions = '<button class="btn-ghost btn-sm" onclick="oauthQueueStart(' + q(i.id) + ')">Sign in</button>';
+      }
+      return '<div class="kv"><span>' + esc(i.email)
+        + (i.error ? '<div class="muted">' + esc(String(i.error).replace(/_/g, " ")) + "</div>" : "")
+        + "</span><span>" + state + " " + actions + "</span></div>";
+    }).join("");
+    box.innerHTML = '<p class="muted">' + done + " of " + items.length + " connected.</p>"
+      + '<div class="progress-track"><div class="progress-fill" style="width:' + pct + '%"></div></div>'
+      + (next ? '<div class="row" style="margin:14px 0"><button class="btn" onclick="oauthQueueStart(' + q(next.id) + ')">Sign in next account: '
+          + esc(next.email) + "</button></div>" : '<p class="muted" style="margin-top:14px">Queue complete.</p>')
+      + rows;
+  }).catch(function (e) {
+    box.innerHTML = '<div class="error">' + esc(e.message || e) + "</div>";
+  });
+}
+function oauthQueueStart(id) {
+  api("/api/mailboxes/oauth-queue/" + id + "/start", { method: "POST", body: {} }).then(function (r) {
+    connectOAuth(r.mailbox_id, r.oauth_provider);
+  }).catch(formError);
+}
+function oauthQueueSkip(id) {
+  api("/api/mailboxes/oauth-queue/" + id + "/skip", { method: "POST", body: {} }).then(function () {
+    oauthQueueLoad();
+  }).catch(formError);
+}
+function oauthAdminConsent() {
+  var tenant = el("oq-tenant") ? el("oq-tenant").value.trim() : "";
+  if (!tenant) { toast("Enter the Microsoft tenant domain or ID first.", "error"); return; }
+  api("/api/mailboxes/oauth-admin-consent-url?tenant=" + encodeURIComponent(tenant)).then(function (r) {
+    if (r && r.url) location.href = r.url;
+    else toast("The consent link could not be created.", "error");
   }).catch(formError);
 }
 function openProvidersTags() {
@@ -6904,6 +7214,7 @@ function boot() {
   var params = new URLSearchParams(location.search);
   inviteToken = params.get("invite") || "";
   pendingConnected = params.get("connected") || "";
+  window._pendingOauthQueue = params.get("oauth_queue") || "";
   if (inviteToken) {
     loginMode = "invite";
     renderLogin();
@@ -6921,6 +7232,11 @@ function boot() {
         if (window.history && history.replaceState) history.replaceState(null, "", location.pathname);
         section = "mailboxes";
         render();
+        if (window._pendingOauthQueue) {
+          var queueProvider = window._pendingOauthQueue;
+          window._pendingOauthQueue = "";
+          setTimeout(function () { oauthQueueModal(queueProvider); }, 300);
+        }
       }
     }).catch(function () {
       token = "";

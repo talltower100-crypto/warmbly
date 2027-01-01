@@ -789,12 +789,36 @@ export function createV2(deps) {
       }
       return json({ received: true, type: event.type });
     }
+
+    if (seg[0] === "oauth" && seg[1] === "admin-consent-callback" && method === "GET") {
+      const back = (params) => Response.redirect(`${appUrl(env, req)}/?${new URLSearchParams(params)}`, 302);
+      const consentError = url.searchParams.get("error");
+      if (consentError) return back({ connected: "error", message: "Microsoft admin consent was not granted: " + consentError });
+      const tenant = url.searchParams.get("tenant") || "";
+      if (tenant) {
+        await run(env, `INSERT INTO instance_settings (key, value_encrypted, value_plain, updated_at) VALUES ('microsoft_tenant_id', NULL, ?, ?)
+          ON CONFLICT(key) DO UPDATE SET value_plain=excluded.value_plain, updated_at=excluded.updated_at`,
+          tenant, nowISO()).catch(() => {});
+      }
+      return back({ connected: "microsoft-admin-consent", tenant });
+    }
     if (seg[0] === "oauth" && seg[1] === "callback" && method === "GET") {
       const code = url.searchParams.get("code");
       const state = url.searchParams.get("state");
       const oauthError = url.searchParams.get("error");
       const back = (params) => Response.redirect(`${appUrl(env, req)}/?${new URLSearchParams(params)}`, 302);
-      if (oauthError) return back({ connected: "error", message: oauthError });
+      if (oauthError) {
+        if (state) {
+          const pending = await one(env, `SELECT * FROM oauth_states WHERE state=?`, state).catch(() => null);
+          if (pending) {
+            await run(env, `DELETE FROM oauth_states WHERE state=?`, state).catch(() => {});
+            await run(env, `UPDATE oauth_import_queue SET status='failed', error=?, updated_at=? WHERE org_id=? AND mailbox_id=?`,
+              ("Sign-in was not completed: " + oauthError).slice(0, 300), nowISO(), pending.org_id, pending.mailbox_id).catch(() => {});
+            return back({ connected: "error", message: oauthError, oauth_queue: pending.provider === "gmail" ? "google" : "microsoft" });
+          }
+        }
+        return back({ connected: "error", message: oauthError });
+      }
       if (!code || !state) return back({ connected: "error", message: "Missing authorization code" });
       const row = await one(env, `SELECT * FROM oauth_states WHERE state=?`, state);
       if (!row || row.expires_at < nowISO()) return back({ connected: "error", message: "Connection link expired. Try again from Mailboxes." });
@@ -820,7 +844,21 @@ export function createV2(deps) {
       await logActivity(env, row.org_id, "mailbox_connected", "mailbox", mailbox.id,
         `${mailbox.email} connected via ${isGmail ? "Gmail API" : "Microsoft Graph"}${exchanged.email ? " (" + exchanged.email + ")" : ""}`);
       const fresh = await one(env, `SELECT * FROM mailboxes WHERE id=?`, mailbox.id);
-      try { await testOneMailbox(env, fresh); } catch {}
+      let testOk = null;
+      try { const tested = await testOneMailbox(env, fresh); testOk = !!tested?.ok; } catch {}
+      // Guided bulk OAuth queue: mark this account done, start warmup, and
+      // send the user back to the queue so the next account can sign in.
+      const queued = await one(env, `SELECT id FROM oauth_import_queue WHERE org_id=? AND mailbox_id=?`,
+        row.org_id, mailbox.id).catch(() => null);
+      if (queued) {
+        await run(env, `UPDATE mailboxes SET warmup_enabled=1, updated_at=? WHERE id=?`, nowISO(), mailbox.id).catch(() => {});
+        await run(env, `UPDATE oauth_import_queue SET status=?, error=?, updated_at=? WHERE id=?`,
+          testOk === false ? "failed" : "connected",
+          testOk === false ? "Connected, but the connection test failed. Retry from the queue." : null,
+          nowISO(), queued.id).catch(() => {});
+        return back({ connected: row.provider, mailbox: mailbox.email,
+          oauth_queue: isGmail ? "google" : "microsoft" });
+      }
       return back({ connected: row.provider, mailbox: mailbox.email });
     }
     return null;

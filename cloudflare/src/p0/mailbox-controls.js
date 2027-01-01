@@ -4,6 +4,7 @@
 // deterministic and fixture-testable. Health score = inbox/(inbox+spam)
 // from warmup task outcomes, overall and per receiving ESP.
 import { failCode, requireWrite, requireRole, requireAbility } from "./shared.js";
+import { parseTabularPayload, normalizeHeader } from "../tabular.js";
 
 export function hashString(str) {
   let h = 0x811c9dc5;
@@ -217,6 +218,52 @@ export function parseCsv(text) {
   const headers = rows[0].map((h) => h.trim().toLowerCase().replace(/\s+/g, "_"));
   return rows.slice(1).map((r) => Object.fromEntries(headers.map((h, i) => [h, (r[i] ?? "").trim()])));
 }
+// Provider presets for bulk inbox import. Hosts verified against provider
+// documentation (Microsoft 365: smtp.office365.com:587 STARTTLS,
+// outlook.office365.com:993 IMAP; Google: smtp.gmail.com:587,
+// imap.gmail.com:993; Zoho: smtp.zoho.com:587, imap.zoho.com:993).
+export const MAILBOX_PROVIDER_PRESETS = {
+  microsoft: { smtp_host: "smtp.office365.com", smtp_port: 587, imap_host: "outlook.office365.com", imap_port: 993 },
+  google: { smtp_host: "smtp.gmail.com", smtp_port: 587, imap_host: "imap.gmail.com", imap_port: 993 },
+  zoho: { smtp_host: "smtp.zoho.com", smtp_port: 587, imap_host: "imap.zoho.com", imap_port: 993 },
+};
+const PROVIDER_ALIASES = {
+  microsoft: "microsoft", outlook: "microsoft", office365: "microsoft", office_365: "microsoft",
+  m365: "microsoft", microsoft_365: "microsoft", exchange: "microsoft", hotmail: "microsoft",
+  google: "google", gmail: "google", workspace: "google", google_workspace: "google", gsuite: "google",
+  zoho: "zoho", smtp: "smtp", imap: "smtp", custom: "smtp", other: "smtp",
+};
+export function detectMailboxProvider(row = {}) {
+  const named = PROVIDER_ALIASES[normalizeHeader(row.provider || row.provider_name || "")];
+  if (named) return named;
+  const hosts = [row.smtp_host, row.imap_host].join(" ").toLowerCase();
+  if (/office365|outlook/.test(hosts)) return "microsoft";
+  if (/gmail|google/.test(hosts)) return "google";
+  if (/zoho/.test(hosts)) return "zoho";
+  const domain = String(row.email || "").split("@")[1]?.toLowerCase() || "";
+  if (["gmail.com", "googlemail.com"].includes(domain)) return "google";
+  if (["outlook.com", "hotmail.com", "live.com", "msn.com"].includes(domain)) return "microsoft";
+  if (domain.startsWith("zoho.")) return "zoho";
+  return "smtp";
+}
+// Fill blank hosts/ports from the provider preset and default the username
+// to the email address. Explicit values in the file always win.
+export function normalizeMailboxImportRow(row = {}) {
+  const out = { ...row };
+  out.email = String(row.email || row.email_address || "").trim().toLowerCase();
+  out.display_name = row.display_name || row.name || row.full_name || null;
+  out.provider = detectMailboxProvider({ ...row, email: out.email });
+  const preset = MAILBOX_PROVIDER_PRESETS[out.provider];
+  if (preset) {
+    out.smtp_host = String(row.smtp_host || "").trim() || preset.smtp_host;
+    out.smtp_port = Number(row.smtp_port) || preset.smtp_port;
+    out.imap_host = String(row.imap_host || "").trim() || preset.imap_host;
+    out.imap_port = Number(row.imap_port) || preset.imap_port;
+  }
+  out.username = String(row.username || row.user_name || "").trim() || out.email;
+  return out;
+}
+
 const csvCell = (v) => {
   const s = String(v ?? "");
   return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
@@ -233,6 +280,8 @@ export function createMailboxControls(deps) {
     `CREATE TABLE IF NOT EXISTS mailbox_health_daily (id TEXT PRIMARY KEY, org_id TEXT NOT NULL, mailbox_id TEXT NOT NULL, date TEXT NOT NULL, inbox INTEGER NOT NULL DEFAULT 0, spam INTEGER NOT NULL DEFAULT 0, sent INTEGER NOT NULL DEFAULT 0, bounced INTEGER NOT NULL DEFAULT 0, score REAL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, UNIQUE(mailbox_id, date))`,
     `CREATE TABLE IF NOT EXISTS mailbox_daily_counters (id TEXT PRIMARY KEY, org_id TEXT NOT NULL, mailbox_id TEXT NOT NULL, date TEXT NOT NULL, campaign_sent INTEGER NOT NULL DEFAULT 0, warmup_sent INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, UNIQUE(mailbox_id, date))`,
     `CREATE INDEX IF NOT EXISTS idx_health_daily_mailbox ON mailbox_health_daily(org_id, mailbox_id, date)`,
+    `CREATE TABLE IF NOT EXISTS oauth_import_queue (id TEXT PRIMARY KEY, org_id TEXT NOT NULL, provider TEXT NOT NULL, email TEXT NOT NULL, display_name TEXT, mailbox_id TEXT, status TEXT NOT NULL DEFAULT 'pending', error TEXT, position INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, UNIQUE(org_id, provider, email))`,
+    `CREATE INDEX IF NOT EXISTS idx_oauth_queue_org ON oauth_import_queue(org_id, provider, position)`,
   ];
   const columns = {
     mailboxes: [["settings", "TEXT"], ["signature", "TEXT"], ["reply_to", "TEXT"], ["tags", "TEXT"],
@@ -571,19 +620,174 @@ export function createMailboxControls(deps) {
       }
       return json({ results });
     }
+
+    // Guided bulk OAuth queue (Microsoft + Google). The sheet carries email
+    // addresses only, never passwords. A human completes each provider
+    // sign-in and consent; the queue tracks progress so the flow can be
+    // paused, resumed, skipped, and retried account by account.
+    if (seg[2] === "oauth-queue" && method === "GET") {
+      const provider = normalizeHeader(url.searchParams.get("provider") || "");
+      const rows = provider
+        ? await all(env, `SELECT * FROM oauth_import_queue WHERE org_id=? AND provider=? ORDER BY position ASC, created_at ASC`, orgId, provider)
+        : await all(env, `SELECT * FROM oauth_import_queue WHERE org_id=? ORDER BY provider ASC, position ASC, created_at ASC`, orgId);
+      const counts = {};
+      for (const r of rows) counts[r.status] = (counts[r.status] || 0) + 1;
+      return json({ items: rows, counts, total: rows.length,
+        next: rows.find((r) => ["pending", "failed"].includes(r.status)) || null });
+    }
+    if (seg[2] === "oauth-queue" && method === "POST" && !seg[3]) {
+      const denied = requireWrite(auth) || requireAbility(auth, "mailboxes:write");
+      if (denied) return denied;
+      const b = await bodyJSON(req);
+      const providerRaw = normalizeHeader(b.provider || "microsoft");
+      const provider = ["microsoft", "outlook", "office365", "m365"].includes(providerRaw) ? "microsoft"
+        : ["google", "gmail", "workspace"].includes(providerRaw) ? "google" : null;
+      if (!provider) return failCode("Provider must be microsoft or google.", 400, "invalid_provider");
+      let rawRows = null;
+      try {
+        const table = await parseTabularPayload(b);
+        if (table && table.rows.length) {
+          const keys = table.headers.map((h) => normalizeHeader(h));
+          const hasEmailHeader = keys.some((k) => ["email", "email_address", "mail", "username"].includes(k));
+          if (hasEmailHeader) {
+            rawRows = table.rows.map((cells) => Object.fromEntries(keys.map((k, i) => [k, String(cells[i] ?? "").trim()])));
+          } else {
+            // Headerless sheet or pasted list: first column is the email.
+            const candidates = [table.headers, ...table.rows]
+              .map((cells) => ({ email: String(cells[0] ?? "").trim(), display_name: String(cells[1] ?? "").trim() }))
+              .filter((r) => r.email);
+            rawRows = candidates.filter((r, i) =>
+              i > 0 || (deps.isEmail && deps.isEmail(r.email)) || !candidates.slice(1).some((c) => deps.isEmail && deps.isEmail(c.email)));
+          }
+        }
+      } catch (e) {
+        return failCode("That file could not be read as CSV or XLSX. Check the file and try again.", 400, "invalid_file");
+      }
+      if (!rawRows && Array.isArray(b.emails)) rawRows = b.emails.map((email) => ({ email }));
+      if (!rawRows && Array.isArray(b.rows)) rawRows = b.rows;
+      if (!rawRows && typeof b.text === "string") {
+        rawRows = b.text.split(/[\n,;]+/).map((email) => ({ email: email.trim() })).filter((r) => r.email);
+      }
+      const items = [];
+      let position = Number((await one(env,
+        `SELECT COALESCE(MAX(position),0) AS max_pos FROM oauth_import_queue WHERE org_id=? AND provider=?`,
+        orgId, provider).catch(() => null))?.max_pos || 0);
+      for (const raw of (rawRows || []).slice(0, 1000)) {
+        const row = normalizeMailboxImportRow({ ...raw, provider });
+        const email = row.email;
+        if (!deps.isEmail || !deps.isEmail(email)) {
+          items.push({ email, provider, status: "failed", error: "invalid_email" });
+          continue;
+        }
+        let mailbox = await one(env, `SELECT * FROM mailboxes WHERE org_id=? AND email=?`, orgId, email);
+        if (!mailbox) {
+          const id = uid(), t = nowISO();
+          await run(env, `INSERT INTO mailboxes (id, org_id, email, display_name, provider, status, daily_cap, spacing_minutes, warmup_enabled, transport, smtp_host, smtp_port, imap_host, imap_port, username, credential_encrypted, created_at, updated_at)
+            VALUES (?,?,?,?,?,'disconnected',50,10,0,?,?,?,?,?,?,NULL,?,?)`,
+            id, orgId, email, row.display_name || null, provider,
+            provider === "microsoft" ? "microsoft_graph" : "gmail_api",
+            row.smtp_host || null, row.smtp_port || null, row.imap_host || null, row.imap_port || null,
+            email, t, t);
+          mailbox = await one(env, `SELECT * FROM mailboxes WHERE id=?`, id);
+        }
+        const alreadyConnected = mailbox.status === "connected"
+          && ["microsoft_graph", "gmail_api"].includes(mailbox.transport) && mailbox.credential_encrypted;
+        const status = alreadyConnected ? "connected" : "pending";
+        position += 1;
+        const qid = uid(), t = nowISO();
+        await run(env, `INSERT INTO oauth_import_queue (id, org_id, provider, email, display_name, mailbox_id, status, error, position, created_at, updated_at)
+          VALUES (?,?,?,?,?,?,?,?,?,?,?)
+          ON CONFLICT(org_id, provider, email) DO UPDATE SET display_name=excluded.display_name,
+            mailbox_id=excluded.mailbox_id,
+            status=CASE WHEN oauth_import_queue.status='connected' THEN 'connected' ELSE excluded.status END,
+            error=CASE WHEN oauth_import_queue.status='connected' THEN NULL ELSE excluded.error END,
+            updated_at=excluded.updated_at`,
+          qid, orgId, provider, email, row.display_name || null, mailbox.id, status, null, position, t, t);
+        const item = await one(env, `SELECT * FROM oauth_import_queue WHERE org_id=? AND provider=? AND email=?`, orgId, provider, email);
+        items.push(item);
+      }
+      if (!items.length) return failCode("Provide a list of email addresses as CSV, XLSX, or pasted text. No passwords are needed.", 400, "missing_emails");
+      return json({ items, total: items.length, provider,
+        next: items.find((r) => r.status === "pending") || null }, 201);
+    }
+    if (seg[2] === "oauth-queue" && seg[3] && method === "POST") {
+      const denied = requireWrite(auth) || requireAbility(auth, "mailboxes:write");
+      if (denied) return denied;
+      const item = await one(env, `SELECT * FROM oauth_import_queue WHERE id=? AND org_id=?`, seg[3], orgId);
+      if (!item) return failCode("Queue item not found.", 404, "not_found");
+      const action = seg[4] || "";
+      if (action === "skip") {
+        await run(env, `UPDATE oauth_import_queue SET status='skipped', error=NULL, updated_at=? WHERE id=?`, nowISO(), item.id);
+      } else if (action === "retry" || action === "start") {
+        await run(env, `UPDATE oauth_import_queue SET status='in_progress', error=NULL, updated_at=? WHERE id=?`, nowISO(), item.id);
+      } else if (action === "fail") {
+        const b = await bodyJSON(req);
+        await run(env, `UPDATE oauth_import_queue SET status='failed', error=?, updated_at=? WHERE id=?`,
+          String(b.error || "Sign-in was not completed.").slice(0, 300), nowISO(), item.id);
+      } else {
+        return failCode("Unknown queue action.", 400, "invalid_action");
+      }
+      const updated = await one(env, `SELECT * FROM oauth_import_queue WHERE id=?`, item.id);
+      return json({ item: updated, mailbox_id: item.mailbox_id, provider: item.provider,
+        oauth_provider: item.provider === "google" ? "gmail" : "microsoft" });
+    }
+    if (seg[2] === "oauth-admin-consent-url" && method === "GET") {
+      const tenant = String(url.searchParams.get("tenant") || "organizations").trim();
+      if (!/^[A-Za-z0-9.-]+$/.test(tenant)) return failCode("Enter a valid Microsoft tenant domain or ID.", 400, "invalid_tenant");
+      const inst = await one(env, `SELECT value_plain FROM instance_settings WHERE key='microsoft_client_id'`).catch(() => null);
+      if (!inst?.value_plain) {
+        return failCode("Microsoft OAuth is not configured yet. Add the Microsoft client ID and secret in Settings, System and Providers, then try again.", 503, "oauth_not_configured");
+      }
+      const origin = new URL(req.url).origin;
+      const params = new URLSearchParams({ client_id: inst.value_plain,
+        redirect_uri: origin + "/oauth/admin-consent-callback" });
+      return json({ url: "https://login.microsoftonline.com/" + encodeURIComponent(tenant)
+        + "/adminconsent?" + params.toString(), tenant,
+        note: "A Microsoft 365 admin grants consent once for the tenant. Each mailbox still connects through the guided OAuth queue unless application permissions are granted and enabled separately." });
+    }
     if (seg[2] === "import-csv" && method === "POST") {
       const denied = requireWrite(auth) || requireAbility(auth, "mailboxes:write");
       if (denied) return denied;
       const b = await bodyJSON(req);
-      const rows = b.rows || parseCsv(b.csv || "");
-      if (!rows.length) return failCode("Provide CSV with a header row (email, smtp_host, smtp_port, imap_host, imap_port, username, password).", 400, "missing_csv");
+      let rawRows = null;
+      try {
+        const table = await parseTabularPayload(b);
+        if (table && table.rows.length) {
+          const keys = table.headers.map((h) => normalizeHeader(h));
+          rawRows = table.rows.map((cells) =>
+            Object.fromEntries(keys.map((k, i) => [k, String(cells[i] ?? "").trim()])));
+        }
+      } catch (e) {
+        return failCode("That file could not be read as CSV or XLSX. Check the file and try again.", 400, "invalid_file");
+      }
+      if (!rawRows && Array.isArray(b.rows)) rawRows = b.rows;
+      const rows = (rawRows || []).map((row) => normalizeMailboxImportRow(row || {}));
+      if (!rows.length) return failCode("Provide a CSV or XLSX file with a header row (email, provider, display_name, smtp_host, smtp_port, imap_host, imap_port, username, password, daily_cap).", 400, "missing_csv");
+      if (b.preview) {
+        const seen = new Set();
+        const preview = [];
+        for (const row of rows.slice(0, 1000)) {
+          const email = row.email;
+          let problem = null;
+          if (!deps.isEmail || !deps.isEmail(email)) problem = "invalid_email";
+          else if (seen.has(email)) problem = "duplicate_in_file";
+          else if (await one(env, `SELECT id FROM mailboxes WHERE org_id=? AND email=?`, orgId, email)) problem = "already_exists";
+          seen.add(email);
+          preview.push({ email, provider: row.provider, smtp_host: row.smtp_host || null,
+            imap_host: row.imap_host || null, ok: !problem, error: problem });
+        }
+        return json({ preview, count: preview.length,
+          ready: preview.filter((r) => r.ok).length });
+      }
+      const offset = Math.max(0, parseInt(b.offset, 10) || 0);
+      const limit = Math.min(1000, Math.max(1, parseInt(b.limit, 10) || 1000));
       const results = [];
-      for (const row of rows.slice(0, 1000)) {
+      for (const row of rows.slice(offset, offset + limit)) {
         const email = String(row.email || "").trim().toLowerCase();
-        if (!deps.isEmail || !deps.isEmail(email)) { results.push({ email, ok: false, error: "invalid_email" }); continue; }
+        if (!deps.isEmail || !deps.isEmail(email)) { results.push({ email, ok: false, error: "invalid_email", provider: row.provider }); continue; }
         try {
           const existing = await one(env, `SELECT id FROM mailboxes WHERE org_id=? AND email=?`, orgId, email);
-          if (existing) { results.push({ email, ok: false, error: "already_exists", id: existing.id }); continue; }
+          if (existing) { results.push({ email, ok: false, error: "already_exists", id: existing.id, provider: row.provider }); continue; }
           const id = uid(), t = nowISO();
           let credential = null;
           if (row.password && deps.encryptCredential) {
@@ -593,19 +797,77 @@ export function createMailboxControls(deps) {
               imap_host: row.imap_host, imap_port: Number(row.imap_port) || 993 }), env);
           }
           await run(env, `INSERT INTO mailboxes (id, org_id, email, display_name, provider, status, daily_cap, spacing_minutes, warmup_enabled, transport, smtp_host, smtp_port, imap_host, imap_port, username, credential_encrypted, created_at, updated_at)
-            VALUES (?,?,?,?, 'smtp','connected',?,?,?,?,?,?,?,?,?,?,?,?)`,
-            id, orgId, email, row.display_name || row.name || null,
+            VALUES (?,?,?,?,?,'connected',?,?,?,?,?,?,?,?,?,?,?,?)`,
+            id, orgId, email, row.display_name || null, row.provider || "smtp",
             Math.max(0, parseInt(row.daily_cap, 10) || 50), Math.max(2, parseInt(row.spacing_minutes, 10) || 10),
             row.warmup_enabled === "0" || row.warmup_enabled === false ? 0 : 1,
             row.smtp_host ? "smtp_imap" : "simulated", row.smtp_host || null,
             Number(row.smtp_port) || null, row.imap_host || null, Number(row.imap_port) || null,
             row.username || email, credential, t, t);
-          results.push({ email, ok: true, id });
+          // One at a time: verify the supplied app password against the
+          // real SMTP and IMAP servers before calling the account
+          // connected. Warmup only starts for accounts that pass.
+          let connectionOk = null, connectionError = null, status = "connected";
+          if (row.password && row.smtp_host && deps.v2?.testOneMailbox && b.test_connection !== false) {
+            const fresh = await one(env, `SELECT * FROM mailboxes WHERE id=? AND org_id=?`, id, orgId);
+            try {
+              const tested = await deps.v2.testOneMailbox(env, fresh || { id, org_id: orgId, email, provider: row.provider, transport: "smtp_imap", smtp_host: row.smtp_host, smtp_port: row.smtp_port, imap_host: row.imap_host, imap_port: row.imap_port, username: row.username, credential_encrypted: credential });
+              connectionOk = !!(tested && tested.ok);
+              if (!connectionOk) {
+                const failed = (tested?.checks || []).find((c) => !c.ok);
+                connectionError = String(failed?.detail || tested?.error || "Connection test failed. Check the app password and that SMTP and IMAP are enabled for this mailbox.").slice(0, 300);
+              }
+            } catch (e) {
+              connectionOk = false;
+              connectionError = String(e.message || e).slice(0, 300);
+            }
+            status = connectionOk ? "connected" : "disconnected";
+            await run(env, `UPDATE mailboxes SET status=?, warmup_enabled=?, last_error=?, updated_at=? WHERE id=? AND org_id=?`,
+              status, connectionOk && !(row.warmup_enabled === "0" || row.warmup_enabled === false) ? 1 : 0,
+              connectionOk ? null : connectionError, nowISO(), id, orgId).catch(() => {});
+          }
+          results.push({ email, ok: true, id, provider: row.provider, status,
+            connection_ok: connectionOk, error: connectionError,
+            warmup_enabled: connectionOk === false ? false : !(row.warmup_enabled === "0" || row.warmup_enabled === false) });
         } catch (e) {
           results.push({ email, ok: false, error: String(e.message || e).slice(0, 200) });
         }
       }
-      return json({ results, created: results.filter((r) => r.ok).length }, 201);
+      return json({ results, created: results.filter((r) => r.ok).length,
+        connected: results.filter((r) => r.connection_ok === true).length,
+        failed: results.filter((r) => r.connection_ok === false).length,
+        total: rows.length, offset, limit }, 201);
+    }
+    if (seg[2] === "import-retry" && method === "POST") {
+      const denied = requireWrite(auth) || requireAbility(auth, "mailboxes:write");
+      if (denied) return denied;
+      const b = await bodyJSON(req);
+      const ids = (b.ids || []).slice(0, 1000);
+      if (!ids.length) return failCode("Provide mailbox ids to retry.", 400, "missing_ids");
+      const results = [];
+      for (const id of ids) {
+        const mb = await one(env, `SELECT * FROM mailboxes WHERE id=? AND org_id=?`, id, orgId);
+        if (!mb) { results.push({ id, ok: false, error: "not_found" }); continue; }
+        let connectionOk = null, connectionError = null;
+        if (deps.v2?.testOneMailbox) {
+          try {
+            const tested = await deps.v2.testOneMailbox(env, mb);
+            connectionOk = !!(tested && tested.ok);
+            if (!connectionOk) {
+              const failed = (tested?.checks || []).find((c) => !c.ok);
+              connectionError = String(failed?.detail || tested?.error || "Connection test failed.").slice(0, 300);
+            }
+          } catch (e) { connectionOk = false; connectionError = String(e.message || e).slice(0, 300); }
+        }
+        const status = connectionOk ? "connected" : "disconnected";
+        await run(env, `UPDATE mailboxes SET status=?, warmup_enabled=?, last_error=?, updated_at=? WHERE id=? AND org_id=?`,
+          status, connectionOk ? 1 : 0, connectionOk ? null : connectionError, nowISO(), id, orgId).catch(() => {});
+        results.push({ id, email: mb.email, provider: mb.provider, ok: !!connectionOk,
+          connection_ok: connectionOk, status, error: connectionError,
+          warmup_enabled: !!connectionOk });
+      }
+      return json({ results, connected: results.filter((r) => r.connection_ok).length,
+        failed: results.filter((r) => r.connection_ok === false).length });
     }
     if (seg[2] === "bulk" && method === "POST") {
       const denied = requireWrite(auth) || requireAbility(auth, "mailboxes:write");
@@ -896,7 +1158,12 @@ function mfExport() {
     ["PUT", "/api/mailboxes/{id}/controls", "Update mailbox controls", "Mailboxes"],
     ["GET", "/api/mailboxes/{id}/health", "Warmup health score by window and ESP", "Mailboxes"],
     ["POST", "/api/mailboxes/bulk", "Bulk mailbox operations (up to 1000)", "Mailboxes"],
-    ["POST", "/api/mailboxes/import-csv", "Import SMTP/IMAP mailboxes from CSV", "Mailboxes"],
+    ["POST", "/api/mailboxes/import-csv", "Import SMTP/IMAP mailboxes from CSV or XLSX, one at a time with connection tests", "Mailboxes"],
+    ["POST", "/api/mailboxes/import-retry", "Retry connection tests for imported mailboxes", "Mailboxes"],
+    ["GET", "/api/mailboxes/oauth-queue", "Guided bulk OAuth queue status", "Mailboxes"],
+    ["POST", "/api/mailboxes/oauth-queue", "Queue Microsoft or Google mailboxes for guided OAuth sign-in", "Mailboxes"],
+    ["POST", "/api/mailboxes/oauth-queue/{id}/start", "Start, skip, retry, or fail a queued OAuth sign-in", "Mailboxes"],
+    ["GET", "/api/mailboxes/oauth-admin-consent-url", "Microsoft 365 tenant admin consent link", "Mailboxes"],
     ["GET", "/api/mailboxes/export.csv", "Export mailboxes with health fields", "Mailboxes"],
     ["POST", "/api/mailboxes/{id}/move", "Move a mailbox to another workspace", "Mailboxes"],
     ["POST", "/api/mailboxes/{id}/mx-check", "Check MX records for a mailbox domain", "Mailboxes"],
