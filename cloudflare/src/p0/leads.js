@@ -151,11 +151,18 @@ export function createLeads(deps) {
 
   async function roundRobinUser(env, orgId, candidateIds) {
     let users;
-    if (candidateIds && candidateIds.length) {
-      const marks = candidateIds.map(() => "?").join(",");
-      users = await all(env, `SELECT id, email, name FROM users WHERE org_id=? AND id IN (${marks}) ORDER BY created_at, id`, orgId, ...candidateIds);
-    } else {
-      users = await all(env, `SELECT id, email, name FROM users WHERE org_id=? ORDER BY created_at, id`, orgId);
+    const memberWhere = candidateIds && candidateIds.length
+      ? " AND u.id IN (" + candidateIds.map(() => "?").join(",") + ")" : "";
+    const memberBinds = candidateIds && candidateIds.length ? candidateIds : [];
+    try {
+      // Members include logins whose home workspace is elsewhere.
+      users = await all(env, `SELECT u.id, u.email, u.name, u.avatar_key, u.avatar_hash FROM users u
+        LEFT JOIN workspace_memberships m ON m.user_id=u.id AND m.org_id=?
+        WHERE (u.org_id=? OR m.id IS NOT NULL)${memberWhere} ORDER BY u.created_at, u.id`,
+        orgId, orgId, ...memberBinds);
+    } catch {
+      users = await all(env, `SELECT id, email, name FROM users WHERE org_id=?${memberWhere.replace("u.id", "id")} ORDER BY created_at, id`,
+        orgId, ...memberBinds);
     }
     if (!users.length) return null;
     let best = null;
