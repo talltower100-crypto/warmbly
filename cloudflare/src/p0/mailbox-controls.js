@@ -285,6 +285,244 @@ export function createMailboxControls(deps) {
     return decision;
   }
 
+  // ---- PlusVibe-parity Email Accounts payload (Phase 1) ----
+  // One enriched read for the accounts table/drawer/detailed stats so the UI
+  // never needs N+1 calls: counters today, 7-day rates, 14-day series, ESP
+  // breakdown, stored DNS vitals, campaigns, tags, settings, automation
+  // rules + recent firings. Optional tables (domain_vitals, automation_*)
+  // are read defensively so this module also works standalone.
+  const parseJSONSafe = (s, d) => {
+    if (s == null) return d;
+    if (typeof s !== "string") return s;
+    try { const v = JSON.parse(s); return v == null ? d : v; } catch { return d; }
+  };
+  async function safeAll(env, sql, ...binds) {
+    try { return await all(env, sql, ...binds); } catch { return []; }
+  }
+  function domainOfEmail(email) {
+    return deps.domainOf ? deps.domainOf(email) : String(email || "").split("@")[1]?.toLowerCase() || "";
+  }
+  async function dnsCheck(domain) {
+    const d = String(domain || "").toLowerCase().replace(/\.$/, "");
+    const query = async (name, type) => {
+      try {
+        const res = await doFetch("https://cloudflare-dns.com/dns-query?name=" +
+          encodeURIComponent(name) + "&type=" + type, { headers: { accept: "application/dns-json" } });
+        const data = await res.json();
+        return (data.Answer || []).map((a) => String(a.data || ""));
+      } catch { return []; }
+    };
+    const txtOf = (answers) => answers.map((a) => a.replace(/^"|"$/g, "").replace(/"\s+"/g, ""));
+    const [mxAnswers, txtAnswers, dmarcAnswers] = await Promise.all([
+      query(d, "MX"), query(d, "TXT"), query("_dmarc." + d, "TXT"),
+    ]);
+    const mxRecords = mxAnswers.map((a) => {
+      const [prio, host] = a.split(/\s+/);
+      return { priority: Number(prio) || 0, host: (host || "").replace(/\.$/, "") };
+    }).filter((r) => r.host).sort((a, b) => a.priority - b.priority);
+    const spfRecords = txtOf(txtAnswers).filter((t) => /^v=spf1(\s|$)/i.test(t.trim()));
+    const dmarcRecords = txtOf(dmarcAnswers).filter((t) => /^v=DMARC1(\s|;|$)/i.test(t.trim()));
+    const selectors = ["google", "selector1", "selector2", "default", "k1", "s1", "dkim", "mail", "zoho", "protonmail"];
+    const dkimAnswers = await Promise.all(selectors.map(async (sel) => ({
+      sel, records: txtOf(await query(sel + "._domainkey." + d, "TXT")),
+    })));
+    const dkimHit = dkimAnswers.find((r) => r.records.some((t) => /v=DKIM1|p=[A-Za-z0-9+/=]{20,}/.test(t)));
+    const dns = {
+      spf: { present: spfRecords.length > 0,
+        valid: spfRecords.length === 1 && !/\+all(\s|$)/.test(spfRecords[0]),
+        record: spfRecords[0] || null },
+      dkim: { present: !!dkimHit, valid: !!dkimHit, selector: dkimHit ? dkimHit.sel : null },
+      dmarc: { present: dmarcRecords.length > 0,
+        valid: dmarcRecords.length > 0 && /;\s*p=(none|quarantine|reject)/i.test(dmarcRecords[0]),
+        policy: dmarcRecords.length ? ((dmarcRecords[0].match(/;\s*p=(\w+)/i) || [])[1] || null) : null,
+        record: dmarcRecords[0] || null },
+      mx: { present: mxRecords.length > 0, valid: mxRecords.length > 0, records: mxRecords },
+      checked_at: nowISO(),
+    };
+    dns.status = [dns.spf, dns.dkim, dns.dmarc, dns.mx].every((r) => r.present && r.valid) ? "healthy"
+      : (!dns.mx.present || !dns.spf.present) ? "critical" : "warning";
+    return dns;
+  }
+  async function storeDnsVitals(env, orgId, domain, dns) {
+    // Keep domain_vitals (deliverability module) in sync when it exists.
+    try {
+      const checks = JSON.stringify({ mx: dns.mx.records, spf: dns.spf, dkim: dns.dkim,
+        dmarc: dns.dmarc, cname: null, rdns: null });
+      const alerts = [];
+      for (const [key, label] of [["spf", "SPF"], ["dkim", "DKIM"], ["dmarc", "DMARC"], ["mx", "MX"]]) {
+        if (!dns[key].present) alerts.push({ level: key === "dkim" || key === "dmarc" ? "warning" : "critical",
+          code: key + "_missing", message: "No " + label + " record found for " + domain + "." });
+        else if (!dns[key].valid) alerts.push({ level: "warning", code: key + "_issue",
+          message: label + " record for " + domain + " needs attention." });
+      }
+      const score = Math.max(0, 100 - alerts.reduce((s, a) => s + (a.level === "critical" ? 25 : 10), 0));
+      const existing = await one(env, `SELECT id FROM domain_vitals WHERE org_id=? AND domain=?`, orgId, domain);
+      if (existing) {
+        await run(env, `UPDATE domain_vitals SET status=?, score=?, checks=?, alerts=?, alert_state=?, checked_at=?, updated_at=? WHERE id=?`,
+          dns.status, score, checks, JSON.stringify(alerts), dns.status, dns.checked_at, nowISO(), existing.id);
+      } else {
+        await run(env, `INSERT INTO domain_vitals (id, org_id, domain, status, score, esp, seg, checks, alerts, alert_state, checked_at, created_at, updated_at)
+          VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+          uid(), orgId, domain, dns.status, score, espOf(domain), null, checks,
+          JSON.stringify(alerts), dns.status, dns.checked_at, nowISO(), nowISO());
+      }
+    } catch { /* vitals table is owned by the deliverability module */ }
+  }
+  async function enrichedAccounts(env, orgId) {
+    const today = nowISO().slice(0, 10);
+    const dayKey = (offset) => new Date(Date.parse(today + "T00:00:00Z") - offset * dayMs).toISOString().slice(0, 10);
+    const since14 = dayKey(13), since7 = dayKey(6);
+    const mailboxes = await all(env, `SELECT * FROM mailboxes WHERE org_id=? ORDER BY email ASC LIMIT 1000`, orgId);
+    const [sendRows, warmRows, replyRows, oooRows, campaignRows, vitalsRows, espRows] = await Promise.all([
+      safeAll(env, `SELECT ss.mailbox_id AS mailbox_id, substr(COALESCE(ss.sent_at, ss.scheduled_at),1,10) AS d,
+          ss.status AS status, COUNT(*) AS n FROM scheduled_sends ss
+          JOIN mailboxes m ON m.id=ss.mailbox_id
+          WHERE m.org_id=? AND substr(COALESCE(ss.sent_at, ss.scheduled_at),1,10)>=?
+          GROUP BY ss.mailbox_id, d, ss.status`, orgId, since14),
+      safeAll(env, `SELECT wt.from_mailbox_id AS mailbox_id, wt.task_date AS d, wt.status AS status, COUNT(*) AS n
+          FROM warmup_tasks wt JOIN mailboxes m ON m.id=wt.from_mailbox_id
+          WHERE m.org_id=? AND wt.task_date>=? GROUP BY wt.from_mailbox_id, wt.task_date, wt.status`, orgId, since14),
+      safeAll(env, `SELECT ss.mailbox_id AS mailbox_id, substr(te.created_at,1,10) AS d, COUNT(*) AS n
+          FROM tracking_events te JOIN scheduled_sends ss ON ss.id=te.send_id
+          WHERE te.org_id=? AND te.event_type='reply' AND substr(te.created_at,1,10)>=?
+          GROUP BY ss.mailbox_id, d`, orgId, since14),
+      safeAll(env, `SELECT mailbox_id, substr(received_at,1,10) AS d, COUNT(*) AS n FROM inbox_messages
+          WHERE org_id=? AND classification='out_of_office' AND substr(received_at,1,10)>=?
+          GROUP BY mailbox_id, d`, orgId, since14),
+      safeAll(env, `SELECT cm.mailbox_id AS mailbox_id, c.id AS id, c.name AS name, c.status AS status
+          FROM campaign_mailboxes cm JOIN campaigns c ON c.id=cm.campaign_id WHERE cm.org_id=?`, orgId),
+      safeAll(env, `SELECT * FROM domain_vitals WHERE org_id=?`, orgId),
+      safeAll(env, `SELECT wt.from_mailbox_id AS mailbox_id, wt.status AS status,
+          substr(mt.email, instr(mt.email,'@')+1) AS to_domain, COUNT(*) AS n
+          FROM warmup_tasks wt JOIN mailboxes mf ON mf.id=wt.from_mailbox_id
+          JOIN mailboxes mt ON mt.id=wt.to_mailbox_id
+          WHERE mf.org_id=? AND wt.task_date>=? GROUP BY wt.from_mailbox_id, wt.status, to_domain`, orgId, since7),
+    ]);
+    const vitalsByDomain = {};
+    for (const v of vitalsRows) {
+      const checks = parseJSONSafe(v.checks, {});
+      const pill = (r) => r ? { present: !!r.present, valid: !!r.valid } : null;
+      vitalsByDomain[v.domain] = {
+        spf: pill(checks.spf), dkim: checks.dkim ? { ...pill(checks.dkim), selector: checks.dkim.selector || null } : null,
+        dmarc: checks.dmarc ? { ...pill(checks.dmarc), policy: checks.dmarc.policy || null } : null,
+        mx: Array.isArray(checks.mx) ? { present: checks.mx.length > 0, valid: checks.mx.length > 0, records: checks.mx } : pill(checks.mx),
+        status: v.status, score: v.score, checked_at: v.checked_at,
+      };
+    }
+    const campaignsByMailbox = {};
+    for (const c of campaignRows) {
+      (campaignsByMailbox[c.mailbox_id] = campaignsByMailbox[c.mailbox_id] || [])
+        .push({ id: c.id, name: c.name, status: c.status });
+    }
+    const blankDay = (date) => ({ date, campaign_sent: 0, bounces: 0, warmup_sent: 0,
+      warmup_inbox: 0, warmup_spam: 0, replies: 0, ooo: 0 });
+    const seriesByMailbox = {};
+    const dayOf = (mailboxId, d) => {
+      if (!seriesByMailbox[mailboxId]) {
+        seriesByMailbox[mailboxId] = {};
+        for (let i = 13; i >= 0; i--) seriesByMailbox[mailboxId][dayKey(i)] = blankDay(dayKey(i));
+      }
+      return seriesByMailbox[mailboxId][d] || null;
+    };
+    for (const r of sendRows) {
+      const day = dayOf(r.mailbox_id, r.d); if (!day) continue;
+      if (["sent", "simulated_sent"].includes(r.status)) day.campaign_sent += r.n;
+      if (r.status === "bounced") { day.campaign_sent += r.n; day.bounces += r.n; }
+    }
+    for (const r of warmRows) {
+      const day = dayOf(r.mailbox_id, r.d); if (!day) continue;
+      if (["sent", "simulated_sent", "verified", "replied", "rescued", "completed"].includes(r.status)) day.warmup_sent += r.n;
+      if (["verified", "replied", "completed"].includes(r.status)) day.warmup_inbox += r.n;
+      if (r.status === "rescued") day.warmup_spam += r.n;
+    }
+    for (const r of replyRows) { const day = dayOf(r.mailbox_id, r.d); if (day) day.replies += r.n; }
+    for (const r of oooRows) { const day = dayOf(r.mailbox_id, r.d); if (day) day.ooo += r.n; }
+    const espByMailbox = {};
+    for (const r of espRows) {
+      const esp = espOf(r.to_domain || "");
+      const bucket = ((espByMailbox[r.mailbox_id] = espByMailbox[r.mailbox_id] || {})[esp] =
+        (espByMailbox[r.mailbox_id] || {})[esp] || { esp, inbox: 0, spam: 0, sent: 0 });
+      if (["sent", "simulated_sent", "verified", "replied", "rescued", "completed"].includes(r.status)) bucket.sent += r.n;
+      if (["verified", "replied", "completed"].includes(r.status)) bucket.inbox += r.n;
+      if (r.status === "rescued") bucket.spam += r.n;
+    }
+    const rate = (num, den) => den > 0 ? Math.round((num / den) * 1000) / 10 : null;
+    const accounts = mailboxes.map((mb) => {
+      const settings = normalizeMailboxSettings(mb.settings, mb);
+      const limits = computeLimits(mb, settings);
+      const tags = [...new Set([...(parseJSONSafe(mb.tags, []) || []), ...(settings.tags || [])]
+        .map((t) => String(t).trim()).filter(Boolean))];
+      const seriesMap = seriesByMailbox[mb.id] || {};
+      const series = [];
+      for (let i = 13; i >= 0; i--) series.push(seriesMap[dayKey(i)] || blankDay(dayKey(i)));
+      const last7 = series.filter((d) => d.date >= since7);
+      const sum = (rows, key) => rows.reduce((s, d) => s + (d[key] || 0), 0);
+      const sent7 = sum(last7, "campaign_sent"), bounces7 = sum(last7, "bounces");
+      const replies7 = sum(last7, "replies"), ooo7 = sum(last7, "ooo");
+      const warmInbox7 = sum(last7, "warmup_inbox"), warmSpam7 = sum(last7, "warmup_spam");
+      const todayRow = series[series.length - 1] || blankDay(today);
+      const domain = domainOfEmail(mb.email);
+      const dns = vitalsByDomain[domain] ||
+        { spf: null, dkim: null, dmarc: null, mx: null, status: "unknown", score: null, checked_at: null };
+      const deliverability7 = rate(warmInbox7, warmInbox7 + warmSpam7);
+      const bounceRate7 = rate(bounces7, sent7);
+      const errorReasons = [], alertReasons = [];
+      if (["error", "disconnected", "quarantined"].includes(mb.status)) errorReasons.push("Status is " + mb.status);
+      if (mb.last_error) errorReasons.push(String(mb.last_error).slice(0, 160));
+      if (mb.last_test_ok != null && !Number(mb.last_test_ok)) errorReasons.push("Last connection test failed");
+      if (mb.health_score != null && Number(mb.health_score) < 70) alertReasons.push("Health score is " + mb.health_score);
+      if (deliverability7 != null && deliverability7 < 80) alertReasons.push("Warmup deliverability is " + deliverability7 + "% over 7 days");
+      if (bounceRate7 != null && bounceRate7 > 5) alertReasons.push("Bounce rate is " + bounceRate7 + "% over 7 days");
+      if (dns.status === "critical") alertReasons.push("DNS checks are failing for " + domain);
+      else if (dns.status === "warning") alertReasons.push("DNS checks need attention for " + domain);
+      if (mb.ejected_at) alertReasons.push("Removed from warmup: " + (mb.warmup_disabled_reason || "guardrail"));
+      const { credential_encrypted, sync_cursor, ...safe } = mb;
+      return {
+        ...safe,
+        domain, tags, settings,
+        signature: mb.signature || settings.signature || "",
+        reply_to: mb.reply_to || settings.reply_to || "",
+        has_credentials: !!credential_encrypted,
+        warmup_enabled: !!Number(mb.warmup_enabled),
+        pool_enrolled: !!Number(mb.pool_enrolled),
+        last_test_ok: mb.last_test_ok == null ? null : !!Number(mb.last_test_ok),
+        ...limits,
+        campaign_sent_today: todayRow.campaign_sent,
+        warmup_sent_today: todayRow.warmup_sent,
+        campaign_sent_7d: sent7, warmup_sent_7d: sum(last7, "warmup_sent"),
+        warmup_inbox_7d: warmInbox7, warmup_spam_7d: warmSpam7,
+        replies_7d: replies7, ooo_7d: ooo7, bounces_7d: bounces7,
+        deliverability_7d: deliverability7,
+        reply_rate_7d: rate(replies7, sent7),
+        bounce_rate_7d: bounceRate7,
+        esp_breakdown_7d: Object.values(espByMailbox[mb.id] || {})
+          .map((b) => ({ ...b, score: rate(b.inbox, b.inbox + b.spam) }))
+          .sort((a, b) => b.sent - a.sent),
+        series, dns,
+        campaigns: campaignsByMailbox[mb.id] || [],
+        state: errorReasons.length ? "error" : alertReasons.length ? "alert" : "ok",
+        error_reasons: errorReasons, alert_reasons: alertReasons,
+      };
+    });
+    const [ruleRows, triggerRows, affectedRows] = await Promise.all([
+      safeAll(env, `SELECT * FROM automation_rules WHERE org_id=? ORDER BY priority DESC, created_at ASC`, orgId),
+      safeAll(env, `SELECT t.*, r.name AS rule_name, m.email AS mailbox_email FROM automation_rule_triggers t
+          LEFT JOIN automation_rules r ON r.id=t.rule_id LEFT JOIN mailboxes m ON m.id=t.mailbox_id
+          WHERE t.org_id=? ORDER BY t.created_at DESC LIMIT 50`, orgId),
+      safeAll(env, `SELECT rule_id, COUNT(*) AS firings, COUNT(DISTINCT mailbox_id) AS affected
+          FROM automation_rule_triggers WHERE org_id=? GROUP BY rule_id`, orgId),
+    ]);
+    const affectedByRule = Object.fromEntries(affectedRows.map((r) => [r.rule_id, r]));
+    const rules = ruleRows.map((r) => ({ ...r,
+      scope_value: parseJSONSafe(r.scope_value, {}), conditions: parseJSONSafe(r.conditions, []),
+      action: parseJSONSafe(r.action, {}), enabled: !!Number(r.enabled),
+      firings: affectedByRule[r.id]?.firings || 0,
+      affected_accounts: affectedByRule[r.id]?.affected || 0 }));
+    const triggers = triggerRows.map((t) => ({ ...t,
+      metrics: parseJSONSafe(t.metrics, {}), action: parseJSONSafe(t.action, {}) }));
+    return { accounts, rules, triggers, generated_at: nowISO() };
+  }
+
   async function routes(req, env, url, seg, auth) {
     const method = req.method;
     if (seg[0] !== "api" || seg[1] !== "mailboxes" || !auth?.org_id) return null;
@@ -292,6 +530,9 @@ export function createMailboxControls(deps) {
     const window = SCORE_WINDOWS.includes(parseInt(url.searchParams.get("window"), 10))
       ? parseInt(url.searchParams.get("window"), 10) : 7;
 
+    if (!seg[2] && method === "GET" && url.searchParams.get("view") === "accounts") {
+      return json(await enrichedAccounts(env, orgId));
+    }
     if (seg[2] === "fleet" && method === "GET") {
       const minScore = url.searchParams.get("min_score") != null ? Number(url.searchParams.get("min_score")) : null;
       const mailboxes = await all(env, `SELECT * FROM mailboxes WHERE org_id=? ORDER BY created_at ASC LIMIT 1000`, orgId);
@@ -390,6 +631,8 @@ export function createMailboxControls(deps) {
             if (patch.randomized_daily_limit_pct != null) settings.randomized_daily_limit_pct = Math.min(50, Math.max(0, Number(patch.randomized_daily_limit_pct) || 0));
             if (patch.ramp) settings.ramp = { ...settings.ramp, ...patch.ramp };
             if (patch.rest) settings.rest = { ...settings.rest, ...patch.rest };
+            if (patch.warmup) settings.warmup = { ...settings.warmup, ...patch.warmup };
+            if (Array.isArray(patch.tags)) settings.tags = [...new Set(patch.tags.map((t) => String(t).trim()).filter(Boolean))];
             await run(env, `UPDATE mailboxes SET settings=?, daily_cap=?, spacing_minutes=?, updated_at=? WHERE id=? AND org_id=?`,
               JSON.stringify(settings), settings.campaign_daily_limit, settings.min_interval_minutes, nowISO(), id, orgId);
           } else if (b.action === "warmup") {
@@ -403,9 +646,22 @@ export function createMailboxControls(deps) {
           } else if (b.action === "tag") {
             const tag = String(b.tag || "").trim();
             if (!tag) { results.push({ id, ok: false, error: "missing_tag" }); continue; }
-            settings.tags = [...new Set([...(settings.tags || []), tag])];
+            settings.tags = b.remove
+              ? (settings.tags || []).filter((t) => t !== tag)
+              : [...new Set([...(settings.tags || []), tag])];
             await run(env, `UPDATE mailboxes SET tags=?, settings=?, updated_at=? WHERE id=? AND org_id=?`,
               JSON.stringify(settings.tags), JSON.stringify(settings), nowISO(), id, orgId);
+          } else if (b.action === "status") {
+            const status = ["connected", "paused", "disconnected"].includes(b.status) ? b.status : null;
+            if (!status) { results.push({ id, ok: false, error: "invalid_status" }); continue; }
+            await run(env, `UPDATE mailboxes SET status=?, updated_at=? WHERE id=? AND org_id=?`,
+              status, nowISO(), id, orgId);
+          } else if (b.action === "assign") {
+            const campaign = b.campaign_id
+              ? await one(env, `SELECT id FROM campaigns WHERE id=? AND org_id=?`, b.campaign_id, orgId) : null;
+            if (!campaign) { results.push({ id, ok: false, error: "campaign_not_found" }); continue; }
+            await run(env, `INSERT OR IGNORE INTO campaign_mailboxes (id, org_id, campaign_id, mailbox_id, created_at) VALUES (?,?,?,?,?)`,
+              uid(), orgId, campaign.id, id, nowISO());
           } else if (b.action === "reconnect") {
             let tested = null;
             if (deps.v2?.testOneMailbox) { try { tested = await deps.v2.testOneMailbox(env, mb); } catch {} }
@@ -449,6 +705,45 @@ export function createMailboxControls(deps) {
     }
     const denied = requireWrite(auth) || requireAbility(auth, "mailboxes:write");
     if (denied) return denied;
+    if (seg[3] === "dns-check" && method === "POST") {
+      const domain = domainOfEmail(mailbox.email);
+      if (!domain) return failCode("This mailbox has no domain to check.", 400, "missing_domain");
+      const dns = await dnsCheck(domain);
+      await storeDnsVitals(env, orgId, domain, dns);
+      return json({ mailbox_id: mailbox.id, domain, dns, checked_at: dns.checked_at });
+    }
+    if (seg[3] === "send-test" && method === "POST") {
+      const b = await bodyJSON(req);
+      const to = String(b.to || b.email || "").trim().toLowerCase();
+      const validTo = deps.isEmail ? deps.isEmail(to) : /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(to);
+      if (!validTo) return failCode("Enter a valid address to send the test email to.", 400, "invalid_email");
+      const subject = String(b.subject || "Warmbly test email from " + mailbox.email).slice(0, 200);
+      const body = String(b.body || ("This is a test email from " + mailbox.email +
+        ", sent from Warmbly Email Accounts. If it landed in your inbox, sending is working.")).slice(0, 5000);
+      // One step row carries subject/body for deliverSend (same pattern as
+      // placement tests; campaign_id is a marker, there is no FK).
+      const stepId = uid(), sendId = uid(), t = nowISO();
+      await run(env, `INSERT INTO campaign_steps (id, org_id, campaign_id, step_order, subject, body, delay_days, created_at, updated_at)
+        VALUES (?,?,?,1,?,?,0,?,?)`, stepId, orgId, "send-test:" + mailbox.id, subject, body, t, t);
+      await run(env, `INSERT INTO scheduled_sends (id, org_id, campaign_id, step_id, contact_id, mailbox_id, to_email, subject, status, scheduled_at, tracking_token, created_at)
+        VALUES (?,?,NULL,?,NULL,?,?,?,'queued',?,?,?)`,
+        sendId, orgId, stepId, mailbox.id, to, subject, t,
+        (uid() + uid()).replace(/[^a-zA-Z0-9]/g, "").slice(0, 32), t);
+      let status;
+      if (!mailbox.transport || mailbox.transport === "simulated" || !deps.v2?.deliverSend) {
+        await run(env, `UPDATE scheduled_sends SET status='simulated_sent', sent_at=? WHERE id=?`, nowISO(), sendId);
+        status = "simulated_sent";
+      } else {
+        status = await deps.v2.deliverSend(env,
+          await one(env, `SELECT * FROM scheduled_sends WHERE id=?`, sendId));
+      }
+      const send = await one(env, `SELECT status, error FROM scheduled_sends WHERE id=?`, sendId);
+      if (deps.logActivity) await deps.logActivity(env, orgId, "mailbox_test_email_sent", "mailbox",
+        mailbox.id, mailbox.email + " -> " + to + " (" + (send?.status || status) + ")");
+      return json({ ok: ["sent", "simulated_sent"].includes(send?.status || status),
+        status: send?.status || status, simulated: (send?.status || status) === "simulated_sent",
+        to, from: mailbox.email, error: send?.error || null });
+    }
     if (seg[3] === "controls" && (method === "PUT" || method === "PATCH" || method === "POST")) {
       const b = await bodyJSON(req);
       const current = normalizeMailboxSettings(mailbox.settings, mailbox);
@@ -610,8 +905,11 @@ function mfExport() {
     ["POST", "/api/mailboxes/{id}/disconnect-detected", "Mark a mailbox disconnected (grace period)", "Mailboxes"],
     ["POST", "/api/mailboxes/{id}/reconnect", "Reconnect a mailbox", "Mailboxes"],
     ["POST", "/api/mailboxes/{id}/eject-check", "Check warmup ejection thresholds", "Mailboxes"],
+    ["GET", "/api/mailboxes?view=accounts", "Enriched Email Accounts payload: counters, 7-day rates, 14-day series, DNS pills, rules", "Mailboxes"],
+    ["POST", "/api/mailboxes/{id}/dns-check", "Re-check SPF, DKIM, DMARC and MX for a mailbox domain", "Mailboxes"],
+    ["POST", "/api/mailboxes/{id}/send-test", "Send a test email from a mailbox", "Mailboxes"],
   ].map(([method, path, summary, tag]) => ({ method, path, summary, tag }));
 
   return { tables, columns, routes, cron, ui, openapi,
-    _internals: { scoresFor, ejectIfNeeded, mxCheck, mailboxView } };
+    _internals: { scoresFor, ejectIfNeeded, mxCheck, mailboxView, enrichedAccounts, dnsCheck } };
 }
