@@ -3,6 +3,7 @@
 // jobs, master-inbox settings. Approval/agent logic lives in reply-agent.js.
 import { failCode, pageLimit, requireWrite } from "./shared.js";
 import { fireEvent } from "./webhooks2.js";
+import { findBlock } from "../blocklist.js";
 
 const FOLDERS = ["inbox", "others", "scheduled", "sent", "starred", "archive", "drafts", "trash"];
 const BULK_ACTIONS = ["archive", "unarchive", "trash", "restore", "star", "unstar", "read", "unread",
@@ -267,9 +268,9 @@ export function createInbox2(deps) {
           ? await one(env, `SELECT * FROM mailboxes WHERE id=? AND org_id=?`, opts.thread.mailbox_id, orgId)
           : await one(env, `SELECT * FROM mailboxes WHERE org_id=? ORDER BY created_at ASC LIMIT 1`, orgId));
     if (opts.mailbox_id && !mailbox) return { error: "Mailbox not found.", status: 404 };
-    const suppressed = await one(env, `SELECT id FROM suppressions WHERE org_id=? AND email=?`,
-      orgId, opts.to[0]).catch(() => null);
-    if (suppressed && !opts.force) return { error: "This address is on the blocklist.", status: 409, code: "blocklisted" };
+    const suppressed = await findBlock(one, env, orgId, opts.to[0],
+      { campaignId: opts.thread?.campaign_id || opts.campaign_id || null });
+    if (suppressed && !opts.force) return { error: "This address is suppressed or on the blocklist.", status: 409, code: "blocklisted", blocked: suppressed };
 
     const sendId = uid();
     const messageId = `<${sendId}@${(mailbox?.email || "warmbly").split("@")[1] || "warmbly"}>`;
@@ -1385,7 +1386,8 @@ function uniboxOpen(id) {
     var leadName = ((lead.first_name || "") + " " + (lead.last_name || "")).trim();
     var msgs = (data.messages || []).map(function (m) {
       var who = String(m.direction || "").indexOf("outbound") === 0 ? "You" : (m.from_name || m.from_email || "Lead");
-      return '<div class="msg"><div class="row"><span class="strong">' + esc(who) + "</span>" + statusBadge(m.classification || "unclassified")
+      var threadLabel = t.classification || t.label || "unclassified";
+      return '<div class="msg"><div class="row"><span class="strong">' + esc(who) + "</span>" + ((m.classification || "unclassified") === threadLabel ? "" : statusBadge(m.classification || "unclassified"))
         + '<span class="muted">' + fmtDate(m.received_at) + '</span></div><p class="pre-wrap">' + esc(m.body || "") + "</p></div>";
     }).join("");
     var notes = (data.notes || []).map(function (n) {
