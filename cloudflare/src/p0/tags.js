@@ -108,9 +108,14 @@ export function createTags(deps) {
     record_count: r.record_count != null ? Number(r.record_count) : undefined,
     created_at: r.created_at, updated_at: r.updated_at,
   });
+  const FIELD_TYPES = ["text", "number", "date", "boolean", "url", "email"];
   const presentVariable = (r) => r && ({
     id: r.id, name: r.name, label: r.label, default_value: r.default_value,
-    description: r.description, created_at: r.created_at, updated_at: r.updated_at,
+    description: r.description,
+    field_type: FIELD_TYPES.includes(r.field_type) ? r.field_type : "text",
+    required: !!r.required,
+    sort_order: r.sort_order != null ? Number(r.sort_order) : 0,
+    created_at: r.created_at, updated_at: r.updated_at,
   });
 
   async function getTag(env, orgId, idOrName) {
@@ -178,7 +183,7 @@ export function createTags(deps) {
     if (seg[1] === "custom-variables") {
       if (seg.length === 2 && method === "GET") {
         const denied = read(); if (denied) return denied;
-        const rows = await all(env, `SELECT * FROM custom_variables WHERE org_id=? ORDER BY name_lower`, orgId);
+        const rows = await all(env, `SELECT * FROM custom_variables WHERE org_id=? ORDER BY sort_order ASC, name_lower`, orgId);
         return json({ data: rows.map(presentVariable), builtin: BUILTIN_VARIABLES });
       }
       if (seg.length === 2 && method === "POST") {
@@ -191,11 +196,14 @@ export function createTags(deps) {
         if (dupe) return failCode(`A custom variable named "${name}" already exists.`, 409, "variable_exists");
         const t = nowISO(), id = uid();
         await run(env,
-          `INSERT INTO custom_variables (id, org_id, name, name_lower, label, default_value, description, created_at, updated_at)
-           VALUES (?,?,?,?,?,?,?,?,?)`,
+          `INSERT INTO custom_variables (id, org_id, name, name_lower, label, default_value, description, field_type, required, sort_order, created_at, updated_at)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
           id, orgId, name, name, body.label || null,
           body.default_value != null ? String(body.default_value) : (body.default != null ? String(body.default) : null),
-          body.description || null, t, t);
+          body.description || null,
+          FIELD_TYPES.includes(body.field_type) ? body.field_type : "text",
+          body.required ? 1 : 0,
+          Number.isFinite(Number(body.sort_order)) ? Math.trunc(Number(body.sort_order)) : 0, t, t);
         const row = await one(env, `SELECT * FROM custom_variables WHERE id=? AND org_id=?`, id, orgId);
         return json(presentVariable(row), 201);
       }
@@ -222,11 +230,15 @@ export function createTags(deps) {
             return failCode("Variable names cannot be renamed; create a new variable instead.", 400, "variable_rename_blocked");
           }
           await run(env,
-            `UPDATE custom_variables SET label=?, default_value=?, description=?, updated_at=? WHERE id=? AND org_id=?`,
+            `UPDATE custom_variables SET label=?, default_value=?, description=?, field_type=?, required=?, sort_order=?, updated_at=? WHERE id=? AND org_id=?`,
             body.label !== undefined ? body.label : row.label,
             body.default_value !== undefined ? (body.default_value == null ? null : String(body.default_value))
               : (body.default !== undefined ? (body.default == null ? null : String(body.default)) : row.default_value),
             body.description !== undefined ? body.description : row.description,
+            FIELD_TYPES.includes(body.field_type) ? body.field_type : (row.field_type || "text"),
+            body.required !== undefined ? (body.required ? 1 : 0) : (row.required ? 1 : 0),
+            body.sort_order !== undefined && Number.isFinite(Number(body.sort_order))
+              ? Math.trunc(Number(body.sort_order)) : (row.sort_order || 0),
             nowISO(), row.id, orgId);
           return json(presentVariable(await one(env, `SELECT * FROM custom_variables WHERE id=?`, row.id)));
         }
@@ -318,6 +330,25 @@ export function createTags(deps) {
         await run(env, `DELETE FROM tags WHERE id=? AND org_id=?`, tag.id, orgId);
         return json({ deleted: true, id: tag.id, name: tag.name });
       }
+      if (seg.length === 4 && seg[3] === "merge" && method === "POST") {
+        if (tag.is_system) return failCode("System tags cannot be merged away.", 400, "system_tag_merge_blocked");
+        const body = await bodyJSON(req);
+        const target = await getTag(env, orgId, body.target_id || body.target || "");
+        if (!target) return failCode("Choose an existing tag to merge into.", 400, "merge_target_not_found");
+        if (target.id === tag.id) return failCode("A tag cannot be merged into itself.", 400, "merge_self");
+        const before = await one(env, `SELECT COUNT(*) AS n FROM taggables WHERE org_id=? AND tag_id=?`, orgId, tag.id);
+        await run(env,
+          `INSERT OR IGNORE INTO taggables (id, org_id, tag_id, record_type, record_id, created_at)
+           SELECT lower(hex(randomblob(16))), org_id, ?, record_type, record_id, created_at
+           FROM taggables WHERE org_id=? AND tag_id=?`, target.id, orgId, tag.id);
+        await run(env, `DELETE FROM taggables WHERE org_id=? AND tag_id=?`, orgId, tag.id);
+        await run(env, `DELETE FROM tags WHERE id=? AND org_id=?`, tag.id, orgId);
+        const after = await one(env, `SELECT COUNT(*) AS n FROM taggables WHERE org_id=? AND tag_id=?`, orgId, target.id);
+        if (logActivity) await logActivity(env, orgId, "tag_merged", "tag", target.id,
+          tag.name + " merged into " + target.name, auth.email || auth.user_id);
+        return json({ merged: true, source: presentTag(tag), target: presentTag(target),
+          moved_records: before ? Number(before.n) : 0, target_record_count: after ? Number(after.n) : 0 });
+      }
       if (seg.length === 4 && seg[3] === "attach" && method === "POST") {
         return attachOrRemove(env, orgId, tag, await bodyJSON(req), "attach");
       }
@@ -346,11 +377,17 @@ export function createTags(deps) {
       `CREATE TABLE IF NOT EXISTS taggables (id TEXT PRIMARY KEY, org_id TEXT NOT NULL, tag_id TEXT NOT NULL, record_type TEXT NOT NULL, record_id TEXT NOT NULL, created_at TEXT NOT NULL, UNIQUE(tag_id, record_type, record_id))`,
       `CREATE INDEX IF NOT EXISTS idx_taggables_record ON taggables(org_id, record_type, record_id)`,
       `CREATE INDEX IF NOT EXISTS idx_taggables_tag ON taggables(org_id, tag_id)`,
-      `CREATE TABLE IF NOT EXISTS custom_variables (id TEXT PRIMARY KEY, org_id TEXT NOT NULL, name TEXT NOT NULL, name_lower TEXT NOT NULL, label TEXT, default_value TEXT, description TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, UNIQUE(org_id, name_lower))`,
+      `CREATE TABLE IF NOT EXISTS custom_variables (id TEXT PRIMARY KEY, org_id TEXT NOT NULL, name TEXT NOT NULL, name_lower TEXT NOT NULL, label TEXT, default_value TEXT, description TEXT, field_type TEXT NOT NULL DEFAULT 'text', required INTEGER NOT NULL DEFAULT 0, sort_order INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, UNIQUE(org_id, name_lower))`,
       `CREATE TABLE IF NOT EXISTS lead_custom_values (id TEXT PRIMARY KEY, org_id TEXT NOT NULL, lead_id TEXT NOT NULL, variable_id TEXT, name_lower TEXT NOT NULL, value TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, UNIQUE(lead_id, name_lower))`,
       `CREATE INDEX IF NOT EXISTS idx_lead_custom_values_lead ON lead_custom_values(org_id, lead_id)`,
     ],
-    columns: {},
+    columns: {
+      custom_variables: [
+        ["field_type", "TEXT NOT NULL DEFAULT 'text'"],
+        ["required", "INTEGER NOT NULL DEFAULT 0"],
+        ["sort_order", "INTEGER NOT NULL DEFAULT 0"],
+      ],
+    },
     routes,
     publicRoutes: null,
     cron: null,
@@ -367,6 +404,7 @@ export function createTags(deps) {
       { method: "POST", path: "/api/tags/{id}/remove", summary: "Remove a tag from one or many records; skip_webhooks supported", tag: "Tags" },
       { method: "POST", path: "/api/tags/attach", summary: "Attach many tags to many records", tag: "Tags" },
       { method: "POST", path: "/api/tags/remove", summary: "Remove many tags from many records", tag: "Tags" },
+      { method: "POST", path: "/api/tags/{id}/merge", summary: "Merge a tag into another tag, moving its records", tag: "Tags" },
       { method: "GET", path: "/api/tags/{id}/records", summary: "List records carrying a tag (cursor paged)", tag: "Tags" },
       { method: "GET", path: "/api/taggables", summary: "List tags on one record (?record_type=&record_id=)", tag: "Tags" },
       { method: "GET", path: "/api/custom-variables", summary: "List custom variables and built-ins", tag: "Custom variables" },
