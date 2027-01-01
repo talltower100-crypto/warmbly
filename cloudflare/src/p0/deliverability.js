@@ -343,8 +343,8 @@ export function createDeliverability(deps) {
     await logActivity(env, orgId, "blocklist_added", "blocklist", id, kind + " " + value);
     return { entry: row, created: true };
   }
-  async function isBlocked(env, orgId, email) {
-    const hit = await findBlock(one, env, orgId, email);
+  async function isBlocked(env, orgId, email, campaignId) {
+    const hit = await findBlock(one, env, orgId, email, { campaignId });
     if (!hit) return { blocked: false, match: null, kind: null, value: null, source: null, store: null };
     return { blocked: true, kind: hit.kind, value: hit.value, reason: hit.reason,
       source: hit.source, store: hit.store,
@@ -661,7 +661,7 @@ export function createDeliverability(deps) {
       if (method === "POST" && seg[2] === "check") {
         const d = await bodyJSON(req);
         if (!d.email) return fail("Provide an email address to check.");
-        return json(await isBlocked(env, orgId, d.email));
+        return json(await isBlocked(env, orgId, d.email, d.campaign_id || null));
       }
       if (method === "POST" && seg[2] === "auto-add") {
         const w = write(); if (w) return w;
