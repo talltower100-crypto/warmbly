@@ -11,6 +11,8 @@
 //   all(env, sql, ...binds) -> rows[]   one(env, sql, ...binds) -> row|null
 //   run(env, sql, ...binds) -> D1 result ({ meta: { changes } })
 
+import { findBlock } from "./blocklist.js";
+
 const DAY_MS = 86400000;
 
 // Step 1's delay is ignored by the caller (it sends at launch); this just
@@ -216,6 +218,9 @@ export async function scheduleFollowUp(env, deps, { send, campaign, steps } = {}
       if (sup.reason === "unsubscribe") unsubscribed = true;
       if (sup.reason === "bounce") bounced = true;
     }
+    // Block List (email or domain) also stops follow-up scheduling; the
+    // send-time check in deliverSend remains the final guard.
+    if (!suppressed && (await findBlock(deps.one, env, orgId, send.to_email))) suppressed = true;
   }
   if (contactId) {
     const contact = await deps.one(
