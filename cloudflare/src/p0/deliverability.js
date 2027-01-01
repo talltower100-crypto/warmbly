@@ -6,6 +6,7 @@ import { failCode, requireWrite, pageLimit } from "./shared.js";
 import { debitCredits } from "./credits.js";
 import { fireEvent } from "./webhooks2.js";
 import { applyLabel } from "./labels.js";
+import { findBlock } from "../blocklist.js";
 
 // ---------- injectable DNS-over-HTTPS ----------
 let dnsFetchOverride = null;
@@ -343,11 +344,64 @@ export function createDeliverability(deps) {
     return { entry: row, created: true };
   }
   async function isBlocked(env, orgId, email) {
-    const e = String(email || "").trim().toLowerCase();
-    const d = domainOf(e);
-    const row = await one(env, `SELECT * FROM blocklist WHERE org_id=? AND ((kind='email' AND value=?) OR (kind='domain' AND value=?)) LIMIT 1`,
-      orgId, e, d);
-    return row ? { blocked: true, match: row } : { blocked: false, match: null };
+    const hit = await findBlock(one, env, orgId, email);
+    if (!hit) return { blocked: false, match: null, kind: null, value: null, source: null, store: null };
+    return { blocked: true, kind: hit.kind, value: hit.value, reason: hit.reason,
+      source: hit.source, store: hit.store,
+      match: { id: hit.id, kind: hit.kind, value: hit.value, reason: hit.reason, source: hit.source } };
+  }
+  // Normalize the accepted block/unblock shapes (Settings UI + Unibox):
+  // {kind, value} | {email} | {domain} | {email, domain} | {email, scope:"domain"}
+  function blockTargets(d) {
+    const targets = [];
+    if (d && d.email && d.scope === "domain") {
+      targets.push({ kind: "domain", value: cleanDomain(d.domain || domainOf(String(d.email).toLowerCase())) });
+    } else {
+      if (d && d.email) targets.push({ kind: "email", value: String(d.email).trim().toLowerCase() });
+      if (d && d.domain) targets.push({ kind: "domain", value: cleanDomain(d.domain) });
+    }
+    if (!targets.length && d && (d.value || d.kind)) {
+      const kind = d.kind === "domain" ? "domain" : "email";
+      targets.push({ kind, value: kind === "domain" ? cleanDomain(d.value) : String(d.value || "").trim().toLowerCase() });
+    }
+    return targets.filter((t) => t.value);
+  }
+  async function cancelPendingForBlock(env, orgId, kind, value) {
+    const r = kind === "domain"
+      ? await run(env, `UPDATE scheduled_sends SET status='cancelled', error=? WHERE org_id=? AND status IN ('queued','paused') AND lower(to_email) LIKE ?`,
+          "blocked:domain:" + value, orgId, "%@" + value).catch(() => null)
+      : await run(env, `UPDATE scheduled_sends SET status='cancelled', error=? WHERE org_id=? AND status IN ('queued','paused') AND lower(to_email)=?`,
+          "blocked:email:" + value, orgId, value).catch(() => null);
+    return (r && r.meta && r.meta.changes) || 0;
+  }
+  async function removeBlocklist(env, orgId, kind, value) {
+    const row = await one(env, `SELECT * FROM blocklist WHERE org_id=? AND kind=? AND lower(value)=?`, orgId, kind, value);
+    let removed = 0;
+    if (row) {
+      await run(env, `DELETE FROM blocklist WHERE id=? AND org_id=?`, row.id, orgId);
+      removed++;
+      if (!row.skip_webhooks) {
+        await fireEventAdapter(deps, env, orgId,
+          kind === "domain" ? "blocklist.domain_removed" : "blocklist.email_removed", { kind, value });
+      }
+    }
+    // Also clear block-action suppressions for the same target. Unsubscribe
+    // and bounce suppressions are compliance records and stay; the caller
+    // is told via remaining_suppression so the UI can explain.
+    const supValues = kind === "domain" ? ["*@" + value, "@" + value] : [value];
+    for (const v of supValues) {
+      const r = await run(env,
+        `DELETE FROM suppressions WHERE org_id=? AND lower(email)=?
+           AND (source IS NULL OR source IN ('manual','unibox','label_action') OR source LIKE 'blocklist%')`,
+        orgId, v).catch(() => null);
+      removed += (r && r.meta && r.meta.changes) || 0;
+    }
+    const remaining = kind === "email"
+      ? await findBlock(one, env, orgId, value)
+      : await one(env, `SELECT id FROM suppressions WHERE org_id=? AND lower(email) IN (?,?) LIMIT 1`,
+          orgId, "*@" + value, "@" + value).catch(() => null);
+    await logActivity(env, orgId, "blocklist_removed", "blocklist", row ? row.id : null, kind + " " + value);
+    return { deleted: removed > 0, removed, kind, value, remaining_suppression: !!remaining };
   }
   async function autoAdd(env, orgId, event, email, extra = {}) {
     const settings = await blocklistSettings(env, orgId);
@@ -573,10 +627,16 @@ export function createDeliverability(deps) {
     // ---- blocklist ----
     if (seg[1] === "blocklist") {
       if (method === "GET" && !seg[2]) {
+        const where = ["org_id=?"], binds = [orgId];
         const kind = url.searchParams.get("kind");
-        const rows = kind
-          ? await all(env, `SELECT * FROM blocklist WHERE org_id=? AND kind=? ORDER BY created_at DESC LIMIT ?`, orgId, kind, pageLimit(url, 200, 1000))
-          : await all(env, `SELECT * FROM blocklist WHERE org_id=? ORDER BY created_at DESC LIMIT ?`, orgId, pageLimit(url, 200, 1000));
+        if (kind === "email" || kind === "domain") { where.push("kind=?"); binds.push(kind); }
+        const source = url.searchParams.get("source");
+        if (source) { where.push("source=?"); binds.push(source); }
+        const q = String(url.searchParams.get("q") || url.searchParams.get("search") || "").trim().toLowerCase();
+        if (q) { where.push("(lower(value) LIKE ? OR lower(COALESCE(reason,'')) LIKE ?)"); binds.push("%" + q + "%", "%" + q + "%"); }
+        const rows = await all(env,
+          `SELECT * FROM blocklist WHERE ${where.join(" AND ")} ORDER BY created_at DESC LIMIT ?`,
+          ...binds, pageLimit(url, 200, 1000));
         return json(rows);
       }
       if (method === "GET" && seg[2] === "export") {
@@ -630,27 +690,48 @@ export function createDeliverability(deps) {
         }
         return json({ added, skipped, total: entries.length });
       }
+      if (method === "POST" && seg[2] === "unblock") {
+        const w = write(); if (w) return w;
+        const d = await bodyJSON(req);
+        const targets = blockTargets(d);
+        if (!targets.length) return fail("Provide an email or domain to unblock.");
+        const results = [];
+        for (const t of targets) results.push(await removeBlocklist(env, orgId, t.kind, t.value));
+        return json(results.length === 1 ? results[0] : { results });
+      }
       if (method === "POST" && !seg[2]) {
         const w = write(); if (w) return w;
         const d = await bodyJSON(req);
+        const targets = blockTargets(d);
+        if (!targets.length) return fail("Provide an email or domain to block.");
         const settings = await blocklistSettings(env, orgId);
-        const out = await addBlocklist(env, orgId, { kind: d.kind, value: d.value || d.email || d.domain,
-          reason: d.reason, source: d.source || "manual",
-          skip_webhooks: d.skip_webhooks != null ? d.skip_webhooks : settings.skip_webhooks_default });
-        if (out.error) return fail(out.error);
-        return json(out.entry, out.created ? 201 : 200);
+        const entries = [];
+        let anyCreated = false;
+        for (const t of targets) {
+          const out = await addBlocklist(env, orgId, { kind: t.kind, value: t.value,
+            reason: d.reason, source: d.source || "manual",
+            skip_webhooks: d.skip_webhooks != null ? d.skip_webhooks : settings.skip_webhooks_default });
+          if (out.error) return fail(out.error);
+          anyCreated = anyCreated || out.created;
+          const cancelled = await cancelPendingForBlock(env, orgId, t.kind, out.entry.value);
+          entries.push({ ...out.entry, created: out.created, cancelled_sends: cancelled });
+        }
+        return json(entries.length === 1 ? entries[0] : { entries }, anyCreated ? 201 : 200);
+      }
+      if (method === "DELETE" && !seg[2]) {
+        const w = write(); if (w) return w;
+        const targets = blockTargets({ kind: url.searchParams.get("kind"), value: url.searchParams.get("value"),
+          email: url.searchParams.get("email"), domain: url.searchParams.get("domain") });
+        if (!targets.length) return fail("Provide kind and value, or email, or domain to unblock.");
+        const results = [];
+        for (const t of targets) results.push(await removeBlocklist(env, orgId, t.kind, t.value));
+        return json(results.length === 1 ? results[0] : { results });
       }
       if (seg[2] && method === "DELETE") {
         const w = write(); if (w) return w;
         const row = await one(env, `SELECT * FROM blocklist WHERE id=? AND org_id=?`, seg[2], orgId);
         if (!row) return fail("Blocklist entry not found", 404);
-        await run(env, `DELETE FROM blocklist WHERE id=? AND org_id=?`, seg[2], orgId);
-        if (!row.skip_webhooks) {
-          await fireEventAdapter(deps, env, orgId,
-            row.kind === "domain" ? "blocklist.domain_removed" : "blocklist.email_removed",
-            { kind: row.kind, value: row.value });
-        }
-        return json({ deleted: true });
+        return json(await removeBlocklist(env, orgId, row.kind, String(row.value).toLowerCase()));
       }
       return null;
     }
@@ -729,6 +810,9 @@ export function createDeliverability(deps) {
       { method: "POST", path: "/api/blocklist", summary: "Add an email or domain to the blocklist", tag: "Blocklist" },
       { method: "POST", path: "/api/blocklist/import", summary: "Import blocklist entries from CSV", tag: "Blocklist" },
       { method: "GET", path: "/api/blocklist/export", summary: "Export the blocklist as CSV", tag: "Blocklist" },
+      { method: "POST", path: "/api/blocklist/unblock", summary: "Unblock by email and/or domain (Unibox shape)", tag: "Blocklist" },
+      { method: "DELETE", path: "/api/blocklist", summary: "Unblock via ?kind=&value= or ?email= / ?domain=", tag: "Blocklist" },
+      { method: "DELETE", path: "/api/blocklist/{id}", summary: "Remove a blocklist entry by id", tag: "Blocklist" },
       { method: "POST", path: "/api/blocklist/check", summary: "Check whether an address is blocked", tag: "Blocklist" },
       { method: "GET", path: "/api/blocklist/settings", summary: "Blocklist auto-add settings", tag: "Blocklist" },
       { method: "PUT", path: "/api/blocklist/settings", summary: "Update blocklist auto-add settings", tag: "Blocklist" },
@@ -823,31 +907,294 @@ function dpApplyTracking(id) {
       .then(function () { toast("Tracking domain applied.", "success"); render(); });
   });
 }
+window._dpTests = [];
+window._dpSeeds = [];
+window._dpPlacementSearch = "";
+window._dpPlacementType = "";
+window._dpPlacementStatus = "";
+function dpPlacementSummary(t) {
+  return t.latest_summary || {};
+}
+function dpInboxRate(t) {
+  var s = dpPlacementSummary(t);
+  if (s.inbox_rate != null) return s.inbox_rate;
+  var done = (s.total || 0) - (s.pending || 0);
+  return done ? Math.round((s.inbox || 0) / done * 100) : null;
+}
+function dpSpamRate(t) {
+  var s = dpPlacementSummary(t);
+  var done = (s.total || 0) - (s.pending || 0);
+  return done ? Math.round((s.spam || 0) / done * 100) : null;
+}
+function dpSegBar(t) {
+  var s = dpPlacementSummary(t);
+  var total = s.total || 0;
+  if (!total) return '<span class="muted">No runs yet</span>';
+  var parts = [["inbox", s.inbox || 0], ["promotion", s.promotion || 0], ["spam", s.spam || 0], ["missing", s.missing || 0], ["pending", s.pending || 0]];
+  return '<div class="seg-bar" title="Inbox ' + (s.inbox || 0) + ", promotions " + (s.promotion || 0) + ", spam " + (s.spam || 0) + ", missing " + (s.missing || 0) + '">'
+    + parts.filter(function (p) { return p[1] > 0; }).map(function (p) {
+        return '<span class="seg-' + p[0] + '" style="width:' + Math.round(p[1] / total * 100) + '%"></span>';
+      }).join("") + "</div>"
+    + '<div class="muted">Inbox ' + (s.inbox || 0) + " · Promotions " + (s.promotion || 0) + " · Spam " + (s.spam || 0) + "</div>";
+}
+function filteredPlacementTests() {
+  var needle = window._dpPlacementSearch.toLowerCase();
+  return window._dpTests.filter(function (t) {
+    if (window._dpPlacementType && t.type !== window._dpPlacementType) return false;
+    if (window._dpPlacementStatus && t.status !== window._dpPlacementStatus) return false;
+    if (!needle) return true;
+    return String(t.name || "").toLowerCase().indexOf(needle) >= 0;
+  });
+}
 function dpPlacement() {
   loading("Deliverability Pro");
   Promise.all([safe(api("/api/placement/tests"), []), safe(api("/api/placement/seeds"), [])]).then(function (out) {
-    var tests = out[0], seeds = out[1];
-    var body = tests.map(function (t) {
-      var s = t.latest_summary || {};
-      return "<tr><td>" + esc(t.name) + "</td><td>" + esc(String(t.type || "").replace(/_/g, " ")) + "</td><td>" + statusBadge(t.status)
-        + '</td><td class="muted">' + (s.score == null ? "No runs yet" : "Score " + s.score + " · Inbox " + (s.inbox || 0) + " · Spam " + (s.spam || 0))
-        + '</td><td class="muted">' + fmtDate(t.last_run_at) + "</td>"
-        + '<td><button class="btn-ghost" onclick="dpRunPlacement(' + q(t.id) + ')">Run now</button> '
-        + '<button class="btn-ghost" onclick="dpSharePlacement(' + q(t.id) + ')">Share link</button></td></tr>';
-    });
+    var tests = out[0] || [], seeds = out[1] || [];
+    window._dpTests = tests;
+    window._dpSeeds = seeds;
+    var recurring = tests.filter(function (t) { return t.type === "recurring" && t.status === "active"; }).length;
+    var rates = tests.map(dpInboxRate).filter(function (r) { return r != null; });
+    var avgInbox = rates.length ? Math.round(rates.reduce(function (a, b) { return a + b; }, 0) / rates.length) + "%" : "—";
+    var neverRun = tests.filter(function (t) { return !t.latest_summary; }).length;
+    var enabledSeeds = seeds.filter(function (s) { return s.enabled; }).length;
     var seedBody = seeds.map(function (s) {
-      return "<tr><td>" + esc(s.email) + "</td><td>" + esc(s.provider) + "</td><td>" + statusBadge(s.enabled ? "active" : "paused") + "</td></tr>";
+      return "<tr><td>" + esc(s.email) + "</td><td>" + esc(String(s.provider || "").replace(/_/g, " ")) + "</td><td>"
+        + statusBadge(s.enabled ? "active" : "paused") + "</td>"
+        + '<td><div class="row-tight"><button class="btn-ghost btn-sm" onclick="dpToggleSeed(' + q(s.id) + "," + (s.enabled ? "false" : "true") + ')">'
+        + (s.enabled ? "Disable" : "Enable") + "</button>"
+        + '<button class="btn-danger btn-sm" onclick="dpDeleteSeed(' + q(s.id) + ')">Remove</button></div></td></tr>';
     });
+    var typeOptions = [["", "All types"], ["one_off", "One-off"], ["recurring", "Recurring"], ["manual", "Manual seeds"], ["external", "External code"]].map(function (o) {
+      return '<option value="' + o[0] + '"' + (window._dpPlacementType === o[0] ? " selected" : "") + ">" + o[1] + "</option>";
+    }).join("");
+    var statusOptions = [["", "All statuses"], ["active", "Active"], ["paused", "Paused"]].map(function (o) {
+      return '<option value="' + o[0] + '"' + (window._dpPlacementStatus === o[0] ? " selected" : "") + ">" + o[1] + "</option>";
+    }).join("");
     shell(head("Deliverability Pro", "Seed inboxes show whether mail lands in the inbox, promotions, or spam.",
       '<button class="btn-ghost" onclick="dpAddSeed()">Add seed inbox</button><button class="btn" onclick="dpAddPlacement()">New placement test</button>')
-      + dpTabs() + table(["Test", "Type", "Status", "Latest result", "Last run", ""], body)
-      + '<h2 style="margin:24px 0 12px">Seed inboxes</h2>' + table(["Seed address", "Provider", "Status"], seedBody));
+      + dpTabs()
+      + kpiRow([
+        kpiCard("Placement tests", tests.length, neverRun + " have not run yet", ""),
+        kpiCard("Recurring active", recurring, "Running on a schedule", "blue"),
+        kpiCard("Average inbox rate", avgInbox, rates.length ? "Across " + rates.length + " tested campaigns" : "Run a test to measure placement", "green"),
+        kpiCard("Seed inboxes", enabledSeeds + " of " + seeds.length, seeds.length ? "Enabled for placement runs" : "Add seed inboxes to start testing", seeds.length ? "amber" : "rose")
+      ])
+      + (seeds.length ? "" : '<div class="notice notice-amber"><strong>No seed inboxes configured yet.</strong> '
+          + "Add seed addresses you control at Google, Microsoft and other providers, then create a placement test. "
+          + '<button class="btn btn-sm" style="margin-left:8px" onclick="dpAddSeed()">Add seed inbox</button></div>')
+      + '<div class="toolbar">' + searchBox("placement-search", "Search placement tests", window._dpPlacementSearch, "dpPlacementSearchInput(this)", "clearDpPlacementSearch()")
+      + '<select id="placement-type" aria-label="Filter by type" onchange="setDpPlacementType(this.value)">' + typeOptions + "</select>"
+      + '<select id="placement-status" aria-label="Filter by status" onchange="setDpPlacementStatus(this.value)">' + statusOptions + "</select>"
+      + '<span class="result-count" id="placement-count"></span></div>'
+      + '<div id="placement-chips"></div><div id="placement-results"></div>'
+      + '<h2 class="section-title">Seed inboxes</h2>'
+      + (seedBody.length ? table(["Seed address", "Provider", "Status", "Actions"], seedBody)
+          : emptyState("No seed inboxes yet", "Seed inboxes are addresses you control that receive test sends so Warmbly can report inbox, promotions or spam placement per provider.",
+              '<button class="btn" onclick="dpAddSeed()">Add seed inbox</button>')));
+    paintPlacement();
   }).catch(function (e) { failView("Deliverability Pro", e); });
+}
+function dpPlacementSearchInput(node) {
+  window._dpPlacementSearch = String(node.value || "").trim();
+  paintPlacement();
+}
+function clearDpPlacementSearch() {
+  window._dpPlacementSearch = "";
+  var node = el("placement-search");
+  if (node) node.value = "";
+  paintPlacement();
+}
+function setDpPlacementType(value) {
+  window._dpPlacementType = value || "";
+  var node = el("placement-type");
+  if (node) node.value = window._dpPlacementType;
+  paintPlacement();
+}
+function setDpPlacementStatus(value) {
+  window._dpPlacementStatus = value || "";
+  var node = el("placement-status");
+  if (node) node.value = window._dpPlacementStatus;
+  paintPlacement();
+}
+function clearDpPlacementFilters() {
+  window._dpPlacementSearch = "";
+  window._dpPlacementType = "";
+  window._dpPlacementStatus = "";
+  var search = el("placement-search");
+  if (search) search.value = "";
+  var type = el("placement-type");
+  if (type) type.value = "";
+  var status = el("placement-status");
+  if (status) status.value = "";
+  paintPlacement();
+}
+function paintPlacement() {
+  var results = el("placement-results");
+  if (!results) return;
+  var tests = filteredPlacementTests();
+  var count = el("placement-count");
+  if (count) count.textContent = "Showing " + tests.length + " of " + window._dpTests.length + " tests";
+  var chips = [];
+  if (window._dpPlacementSearch) chips.push({ label: "Search: " + window._dpPlacementSearch, clear: "clearDpPlacementSearch()" });
+  if (window._dpPlacementType) chips.push({ label: "Type: " + window._dpPlacementType.replace(/_/g, " "), clear: "setDpPlacementType('')" });
+  if (window._dpPlacementStatus) chips.push({ label: "Status: " + window._dpPlacementStatus, clear: "setDpPlacementStatus('')" });
+  el("placement-chips").innerHTML = filterChips(chips, "clearDpPlacementFilters()");
+  if (!window._dpTests.length) {
+    results.innerHTML = emptyState("No placement tests yet", "Create a test with your real subject and body. Warmbly sends it from your mailboxes to seed inboxes and reports inbox, promotions and spam placement per provider.",
+      '<button class="btn" onclick="dpAddPlacement()">New placement test</button>');
+    return;
+  }
+  if (!tests.length) {
+    results.innerHTML = emptyState("No tests match", "No placement test matches the current search and filters.",
+      '<button class="btn-ghost" onclick="clearDpPlacementFilters()">Clear filters</button>');
+    return;
+  }
+  var rows = tests.map(function (t) {
+    var s = dpPlacementSummary(t);
+    var inboxRate = dpInboxRate(t);
+    var spamRate = dpSpamRate(t);
+    var schedule = t.type === "recurring"
+      ? '<div class="muted">Every ' + esc((t.schedule && t.schedule.interval_days) || 1) + " days"
+        + (t.next_run_at ? " · next " + fmtDate(t.next_run_at) : "") + "</div>"
+      : "";
+    return '<tr><td><span class="strong">' + esc(t.name) + "</span>" + schedule + "</td>"
+      + "<td>" + esc(String(t.type || "").replace(/_/g, " ")) + "</td>"
+      + "<td>" + statusBadge(t.status) + "</td>"
+      + "<td>" + (inboxRate == null ? '<span class="muted">—</span>' : "<span class=\\"strong\\">" + inboxRate + "%</span>") + "</td>"
+      + "<td>" + (spamRate == null ? '<span class="muted">—</span>' : spamRate + "%") + "</td>"
+      + "<td>" + dpSegBar(t) + (s.score == null ? "" : '<div class="muted">Score ' + esc(s.score) + "</div>") + "</td>"
+      + '<td class="muted">' + fmtDate(t.last_run_at) + "</td>"
+      + '<td><div class="row-tight"><button class="btn btn-sm" onclick="dpPlacementDetail(' + q(t.id) + ')">View results</button>'
+      + '<button class="btn-ghost btn-sm" onclick="dpRunPlacement(' + q(t.id) + ')">Run now</button>'
+      + '<button class="btn-ghost btn-sm" onclick="dpSharePlacement(' + q(t.id) + ')">Share link</button>'
+      + (t.status === "active"
+          ? '<button class="btn-ghost btn-sm" onclick="dpTogglePlacement(' + q(t.id) + "," + q("paused") + ')">Pause</button>'
+          : '<button class="btn-ghost btn-sm" onclick="dpTogglePlacement(' + q(t.id) + "," + q("active") + ')">Resume</button>')
+      + '<button class="btn-danger btn-sm" onclick="dpDeletePlacement(' + q(t.id) + ')">Delete</button></div></td></tr>';
+  });
+  results.innerHTML = '<div class="table-wrap"><table><thead><tr>'
+    + "<th>Test</th><th>Type</th><th>Status</th><th>Inbox rate</th><th>Spam rate</th><th>Latest placement</th><th>Last run</th><th>Actions</th>"
+    + "</tr></thead><tbody>" + rows.join("") + "</tbody></table></div>";
+}
+function dpPlacementDetail(id) {
+  var test = window._dpTests.filter(function (t) { return String(t.id) === String(id); })[0] || {};
+  Promise.all([
+    safe(api("/api/placement/tests/" + id + "/results"), { results: [], summary: {} }),
+    safe(api("/api/placement/tests/" + id + "/runs"), [])
+  ]).then(function (out) {
+    var results = (out[0] && out[0].results) || [];
+    var summary = (out[0] && out[0].summary) || {};
+    var runs = out[1] || [];
+    var byProvider = summary.by_provider || {};
+    var providerRows = Object.keys(byProvider).sort().map(function (provider) {
+      var b = byProvider[provider] || {};
+      var done = (b.total || 0) - (b.pending || 0);
+      return "<tr><td><span class=\\"strong\\">" + esc(String(provider).replace(/_/g, " ")) + "</span></td>"
+        + "<td>" + (b.total || 0) + "</td><td>" + (b.inbox || 0) + "</td><td>" + (b.promotion || 0) + "</td>"
+        + "<td>" + (b.spam || 0) + "</td><td>" + (b.missing || 0) + "</td>"
+        + "<td>" + (done ? Math.round((b.inbox || 0) / done * 100) + "%" : "—") + "</td></tr>";
+    });
+    var resultRows = results.slice(0, 200).map(function (r) {
+      var cls = String(r.classification || "pending");
+      var kind = cls === "inbox" ? "badge-green" : cls === "spam" ? "badge-red" : cls === "promotion" ? "badge-amber" : "badge-gray";
+      return "<tr><td>" + esc(r.seed_email || "") + "</td><td>" + esc(String(r.provider || "").replace(/_/g, " ")) + "</td>"
+        + "<td>" + esc(r.sender_email || "") + "</td><td>" + badge(cls.replace(/_/g, " "), kind) + "</td>"
+        + '<td class="muted">' + fmtDate(r.classified_at || r.sent_at || r.created_at) + "</td></tr>";
+    });
+    var runRows = runs.map(function (r) {
+      var s = r.summary || {};
+      return "<tr><td>" + fmtDate(r.started_at) + "</td><td>" + statusBadge(r.status) + "</td>"
+        + "<td>" + (r.score == null ? "—" : esc(r.score)) + "</td>"
+        + "<td>" + (s.inbox_rate == null ? "—" : s.inbox_rate + "%") + "</td>"
+        + '<td class="muted">Inbox ' + (s.inbox || 0) + " · Promotions " + (s.promotion || 0) + " · Spam " + (s.spam || 0) + " · Missing " + (s.missing || 0) + "</td></tr>";
+    });
+    var content = test.content || {};
+    openModal((test.name || "Placement test") + " results",
+      kpiRow([
+        kpiCard("Inbox rate", summary.inbox_rate == null ? "—" : summary.inbox_rate + "%", (summary.inbox || 0) + " of " + ((summary.total || 0) - (summary.pending || 0)) + " classified seeds", "green"),
+        kpiCard("Spam", summary.spam || 0, "Seeds that landed in spam", "rose"),
+        kpiCard("Promotions", summary.promotion || 0, "Seeds in promotions or other folders", "amber"),
+        kpiCard("Missing or pending", (summary.missing || 0) + (summary.pending || 0), "Not found yet or awaiting classification", "blue")
+      ])
+      + "<h2>Placement by provider</h2>"
+      + (providerRows.length ? table(["Provider", "Seeds", "Inbox", "Promotions", "Spam", "Missing", "Inbox rate"], providerRows)
+          : '<p class="muted">No results yet. Run the test, then sync seed inboxes to classify where each send landed.</p>')
+      + '<h2 class="section-title">Per-seed results</h2>'
+      + (resultRows.length ? table(["Seed address", "Provider", "Sender", "Placement", "Checked"], resultRows)
+          : '<p class="muted">No seed results recorded yet.</p>')
+      + '<h2 class="section-title">Run history</h2>'
+      + (runRows.length ? table(["Started", "Status", "Score", "Inbox rate", "Breakdown"], runRows)
+          : '<p class="muted">This test has not run yet.</p>')
+      + (content.subject || content.body
+          ? '<h2 class="section-title">Content snapshot</h2><div class="card"><div class="strong">' + esc(content.subject || "") + '</div><div class="pre-wrap" style="margin-top:8px">' + esc(content.body || "") + "</div></div>"
+          : "")
+      + '<div id="placement-fix" style="margin-top:14px"></div>'
+      + '<div class="row" style="margin-top:16px"><button class="btn" onclick="dpRunPlacement(' + q(id) + ')">Run now</button>'
+      + '<button class="btn-ghost" onclick="dpSyncPlacement(' + q(id) + ')">Sync seed inboxes</button>'
+      + '<button class="btn-ghost" onclick="dpFixPlacement(' + q(id) + ')">Get fix suggestions</button>'
+      + '<button class="btn-ghost" onclick="dpSharePlacement(' + q(id) + ')">Share link</button>'
+      + '<button class="btn-ghost" onclick="closeForm()">Close</button></div>', true);
+  }).catch(function (e) { toast(e.message || e, "error"); });
+}
+function dpSyncPlacement(id) {
+  api("/api/placement/tests/" + id + "/sync-results", { method: "POST", body: {} }).then(function (r) {
+    toast("Classified " + (r.classified || 0) + " seed results, " + (r.pending || 0) + " still pending.", "success");
+    dpPlacementDetail(id);
+  }).catch(function (e) { toast(e.message || e, "error"); });
+}
+function dpFixPlacement(id) {
+  var node = el("placement-fix");
+  if (node) node.innerHTML = '<p class="muted">Checking copy, authentication and blocklist signals…</p>';
+  api("/api/placement/tests/" + id + "/fix-suggestions", { method: "POST", body: {} }).then(function (r) {
+    var suggestions = (r && r.suggestions) || [];
+    if (!node) return;
+    node.innerHTML = "<h2>Fix suggestions</h2>" + (suggestions.length
+      ? suggestions.map(function (s) {
+          return '<div class="card"><span class="strong">' + esc(String(s.area || "general").replace(/_/g, " ")) + "</span>"
+            + '<div>' + esc(s.issue || "") + '</div><div class="muted">' + esc(s.fix || "") + "</div></div>";
+        }).join("")
+      : '<p class="muted">No copy or authentication issues found for this test.</p>')
+      + (r && r.note ? '<p class="help">' + esc(r.note) + "</p>" : "");
+  }).catch(function (e) {
+    if (node) node.innerHTML = '<div class="error">' + esc(e.message || e) + "</div>";
+  });
+}
+function dpTogglePlacement(id, status) {
+  api("/api/placement/tests/" + id, { method: "PATCH", body: { status: status } }).then(function () {
+    toast(status === "paused" ? "Placement test paused." : "Placement test resumed.", "success");
+    render();
+  }).catch(function (e) { toast(e.message || e, "error"); });
+}
+function dpDeletePlacement(id) {
+  var test = window._dpTests.filter(function (t) { return String(t.id) === String(id); })[0];
+  confirmModal("Delete this placement test?",
+    (test ? test.name + " and its run history will be removed." : "Its run history will be removed."),
+    "Delete test", function () {
+      return api("/api/placement/tests/" + id, { method: "DELETE" }).then(function () {
+        toast("Placement test deleted.", "success");
+        render();
+      });
+    });
+}
+function dpToggleSeed(id, enabled) {
+  api("/api/placement/seeds/" + id, { method: "PATCH", body: { enabled: enabled } }).then(function () {
+    toast(enabled ? "Seed inbox enabled." : "Seed inbox disabled.", "success");
+    render();
+  }).catch(function (e) { toast(e.message || e, "error"); });
+}
+function dpDeleteSeed(id) {
+  confirmModal("Remove this seed inbox?", "Future placement runs will not send to it. Past results stay in run history.",
+    "Remove seed", function () {
+      return api("/api/placement/seeds/" + id, { method: "DELETE" }).then(function () {
+        toast("Seed inbox removed.", "success");
+        render();
+      });
+    });
 }
 function dpAddSeed() {
   openForm("Add seed inbox", [
     { name: "email", label: "Seed email address", placeholder: "seed@example.com" },
-    { name: "provider", label: "Provider", type: "select", options: [["google","Google Workspace"],["microsoft","Microsoft 365"],["gmail","Gmail"],["yahoo","Yahoo"],["apple","Apple"],["other","Other"]] }
+    { name: "provider", label: "Provider", type: "select", options: [["google", "Google Workspace"], ["microsoft", "Microsoft 365"], ["gmail", "Gmail"], ["yahoo", "Yahoo"], ["apple", "Apple"], ["other", "Other"]] }
   ], function (d) {
     return api("/api/placement/seeds", { method: "POST", body: d }).then(function () { toast("Seed inbox added.", "success"); });
   }, "Add seed");
@@ -855,17 +1202,33 @@ function dpAddSeed() {
 function dpAddPlacement() {
   openForm("New placement test", [
     { name: "name", label: "Test name", placeholder: "Weekly inbox check" },
-    { name: "type", label: "Type", type: "select", options: [["one_off","One-off"],["recurring","Recurring"],["manual","Manual seeds"],["external","External code"]] },
+    { name: "type", label: "Type", type: "select", options: [["one_off", "One-off"], ["recurring", "Recurring"], ["manual", "Manual seeds"], ["external", "External code"]] },
     { name: "subject", label: "Subject", placeholder: "Quick question" },
-    { name: "body", label: "Message", type: "textarea", rows: 5, placeholder: "Write the message exactly as recipients will see it." }
+    { name: "body", label: "Message", type: "textarea", rows: 5, placeholder: "Write the message exactly as recipients will see it." },
+    { name: "sender_count", label: "Sender mailboxes per run", type: "number", value: "3", help: "Warmbly picks this many sending mailboxes for each run. One credit per sender per run." },
+    { name: "interval_days", label: "Recurring interval (days)", type: "number", value: "7", help: "Only used for recurring tests." },
+    { name: "recovery_enabled", label: "Pause senders if placement drops", type: "checkbox", help: "Recovery automation pauses tested mailboxes when the inbox rate falls below your threshold." },
+    { name: "recovery_threshold", label: "Inbox rate threshold (%)", type: "number", value: "70" }
   ], function (d) {
-    return api("/api/placement/tests", { method: "POST", body: { name: d.name, type: d.type, content: { subject: d.subject, body: d.body } } })
-      .then(function () { toast("Placement test created.", "success"); });
+    var payload = {
+      name: d.name,
+      type: d.type,
+      content: { subject: d.subject, body: d.body },
+      sender_selection: { mode: "random", count: Math.max(1, Number(d.sender_count) || 1) },
+      schedule: d.type === "recurring" ? { interval_days: Math.max(1, Number(d.interval_days) || 7) } : {},
+      recovery: d.recovery_enabled
+        ? { enabled: true, inbox_rate_threshold: Math.max(0, Math.min(100, Number(d.recovery_threshold) || 70)), action: "pause_mailbox", scope: "tested" }
+        : { enabled: false }
+    };
+    return api("/api/placement/tests", { method: "POST", body: payload })
+      .then(function () { toast("Placement test created. Run it to send to your seed inboxes.", "success"); });
   }, "Create test");
 }
 function dpRunPlacement(id) {
   api("/api/placement/tests/" + id + "/run", { method: "POST", body: {} }).then(function (r) {
-    toast("Placement run started for " + (r.senders || 0) + " senders.", "success"); render();
+    toast("Placement run started for " + (r.senders || 0) + " senders.", "success");
+    closeForm();
+    render();
   }).catch(function (e) { toast(e.message || e, "error"); });
 }
 function dpSharePlacement(id) {
@@ -916,8 +1279,10 @@ function dpRules() {
         + '</td><td class="muted">' + fmtDate(r.last_triggered_at) + "</td></tr>";
     });
     var blockBody = blocked.map(function (b) {
-      return "<tr><td>" + esc(b.value) + "</td><td>" + esc(b.kind) + '</td><td class="muted">' + esc(b.reason || b.source || "")
-        + '</td><td><button class="btn-ghost" onclick="dpUnblock(' + q(b.id) + ')">Remove</button></td></tr>';
+      return "<tr><td><span class=\\"strong\\">" + esc(b.value) + "</span></td><td>" + badge(b.kind, b.kind === "domain" ? "badge-amber" : "badge-red")
+        + '</td><td class="muted">' + esc(b.reason || "") + '</td><td class="muted">' + esc(String(b.source || "manual").replace(/_/g, " "))
+        + '</td><td class="muted">' + fmtDate(b.created_at)
+        + '</td><td><button class="btn-ghost btn-sm" onclick="dpUnblock(' + q(b.id) + ')">Unblock</button></td></tr>';
     });
     var recBody = recovery.map(function (r) {
       return "<tr><td>" + esc(r.mailbox_email || r.mailbox_id) + "</td><td>" + statusBadge(r.status) + '</td><td class="muted">Until '
@@ -929,8 +1294,8 @@ function dpRules() {
       + table(["Rule", "Applies to", "Status", "Priority", "Last triggered"], ruleBody)
       + "<h2 style='margin:24px 0 12px'>Mailboxes in recovery</h2>"
       + table(["Mailbox", "Status", "Recovery window", ""], recBody)
-      + "<h2 style='margin:24px 0 12px'>Blocklist</h2>"
-      + table(["Blocked", "Kind", "Reason", ""], blockBody));
+      + "<h2 style='margin:24px 0 12px'>Block List</h2><p class=\\"sub\\" style=\\"margin-bottom:12px\\">Blocked people and domains never receive campaign sends. Unblock here or from the Unibox thread.</p>"
+      + table(["Blocked", "Kind", "Reason", "Source", "Blocked on", "Actions"], blockBody));
   }).catch(function (e) { failView("Deliverability Pro", e); });
 }
 function dpAddRule() {
