@@ -260,10 +260,16 @@ export function createGuardrails(deps) {
       id, mailbox.org_id, mailbox.id, rule.id, JSON.stringify(action), JSON.stringify(previous),
       JSON.stringify({ metrics, evaluation: evaluation.results }), nowISO(), expires, nowISO(), nowISO());
     const sets = [], vals = [];
-    if (action.daily_cap != null) { sets.push("daily_cap=?"); vals.push(clampInt(action.daily_cap, 10, 0, 10000)); }
-    if (action.spacing_minutes != null) { sets.push("spacing_minutes=?"); vals.push(clampInt(action.spacing_minutes, 30, 1, 1440)); }
-    if (action.warmup_enabled != null) { sets.push("warmup_enabled=?"); vals.push(action.warmup_enabled ? 1 : 0); }
-    if (action.pause) { sets.push("status='paused'"); }
+    if (action.notify_only) {
+      // Record the firing (and brief recovery window) without changing limits.
+    } else if (action.throttle_pct != null) {
+      const pct = Math.min(95, Math.max(1, Number(action.throttle_pct) || 50));
+      sets.push("daily_cap=?");
+      vals.push(Math.max(0, Math.floor((Number(mailbox.daily_cap) || 0) * (1 - pct / 100))));
+    } else if (action.daily_cap != null) { sets.push("daily_cap=?"); vals.push(clampInt(action.daily_cap, 10, 0, 10000)); }
+    if (!action.notify_only && action.spacing_minutes != null) { sets.push("spacing_minutes=?"); vals.push(clampInt(action.spacing_minutes, 30, 1, 1440)); }
+    if (!action.notify_only && action.warmup_enabled != null) { sets.push("warmup_enabled=?"); vals.push(action.warmup_enabled ? 1 : 0); }
+    if (!action.notify_only && action.pause) { sets.push("status='paused'"); }
     if (sets.length) {
       sets.push("updated_at=?"); vals.push(nowISO(), mailbox.id);
       await run(env, `UPDATE mailboxes SET ${sets.join(",")} WHERE id=?`, ...vals);
@@ -330,6 +336,15 @@ export function createGuardrails(deps) {
     previous: parseJSON(r.previous, {}), trigger_metrics: parseJSON(r.trigger_metrics, {}) } : null;
 
   async function routes(req, env, url, seg, auth) {
+    // Email Accounts automation UI alias: mailbox guardrail rules are also
+    // reachable as /api/automations?kind=mailbox_rules (the generic
+    // automations resource keeps working without the kind marker).
+    if (seg[0] === "api" && auth && seg[1] === "automations" &&
+        url.searchParams.get("kind") === "mailbox_rules") {
+      seg = ["api", "deliverability", "rules", ...seg.slice(2)];
+      if (req.method === "POST" && !seg[3] && url.searchParams.get("action") === "evaluate") seg.push("evaluate");
+      if (req.method === "GET" && !seg[3] && url.searchParams.get("view") === "triggers") seg.push("triggers");
+    }
     if (seg[0] !== "api" || !auth || seg[1] !== "deliverability") return null;
     const method = req.method, orgId = auth.org_id;
     const write = () => requireWrite(auth);
