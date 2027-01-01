@@ -25,6 +25,12 @@ credentials go in Settings > Mailbox providers).
 - `src/realtime.js` — `WorkspaceRoom` Durable Object (presence + fanout).
 - `src/pool.js` — cross-organization warmup pool matching/generation.
 - `src/blobs.js` — KV/R2 blob storage for bodies and attachments.
+- `src/account.js` — profile pictures (upload/change/remove, KV blob,
+  stable `/api/users/:id/avatar` URL, initials fallback) and the workspace
+  switcher: `workspace_memberships` gives one login many workspaces with
+  per-workspace roles; switching issues a session token re-scoped to the
+  chosen workspace (`/api/me/workspaces`), persisted as the active
+  workspace, with create/rename for owners and admins.
 - `src/sequence.js` — follow-up scheduling, sending windows, stop rules.
 - `src/billing.js`, `src/ai.js`, `src/integrations.js` — Stripe, Workers
   AI/OpenAI, Slack/HubSpot/Pipedrive.
