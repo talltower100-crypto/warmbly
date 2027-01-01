@@ -125,7 +125,7 @@ a{color:var(--pv-primary)}
 input,select,textarea{border-color:var(--pv-border);border-radius:9px}
 input:focus,select:focus,textarea:focus{outline:2px solid #c7d2fe;border-color:var(--pv-primary)}
 .layout{margin:14px;background:var(--pv-sheet);border:1px solid var(--pv-border);border-radius:20px;box-shadow:var(--pv-shadow);min-height:calc(100vh - 28px);overflow:hidden}
-.sidebar{width:64px;flex:0 0 64px;background:#fbfcfe;color:var(--pv-text);border-right:1px solid var(--pv-border);padding:16px 8px;align-items:center;transition:width .18s ease,flex-basis .18s ease}
+.sidebar{position:sticky;top:14px;height:calc(100vh - 28px);overflow-y:auto;width:64px;flex:0 0 64px;background:#fbfcfe;color:var(--pv-text);border-right:1px solid var(--pv-border);padding:16px 8px;align-items:center;transition:width .18s ease,flex-basis .18s ease}
 .sidebar.expanded{width:216px;flex-basis:216px;align-items:stretch}
 .sidebar .brand{color:var(--pv-text);padding:4px 6px 16px;font-size:19px;justify-content:center}
 .sidebar:not(.expanded) .brand-name,.sidebar:not(.expanded) .nav-label,.sidebar:not(.expanded) .side-foot{display:none}
@@ -460,7 +460,7 @@ body.dark .sidebar .nav-item{color:#c3d2e6}
 body.dark .rail-toggle{background:#162033}
 @media(max-width:1440px){.main{padding-left:24px;padding-right:24px}}
 @media(max-width:1024px){.main{padding-left:20px;padding-right:20px}.sidebar{width:56px;flex-basis:56px}.sidebar.expanded{width:200px;flex-basis:200px}h1{font-size:24px}.topbar{gap:9px}}
-@media(max-width:768px){.layout{margin:0;border-radius:0;border-left:0;border-right:0;min-height:100dvh}.sidebar{width:52px;flex-basis:52px;padding:12px 6px}.sidebar.expanded{position:fixed;left:0;top:0;bottom:0;width:196px;flex-basis:196px;z-index:70;box-shadow:18px 0 44px rgba(15,23,42,.28);align-items:stretch}.main{padding:0 14px 44px}.page-head{flex-direction:column}.page-head .row{width:100%}.grid,.kpi-row{grid-template-columns:repeat(auto-fit,minmax(min(150px,100%),1fr))}.modal-bg{padding:16px 10px}.modal{padding:20px}.drawer{width:94vw;padding:18px}.subnav{flex-wrap:nowrap;overflow-x:auto;padding-bottom:4px;overscroll-behavior-x:contain}.subnav-item{flex:0 0 auto}#toast-root{left:12px;right:12px;max-width:none}.bulk-bar{bottom:12px}}
+@media(max-width:768px){.sidebar{top:0;height:100dvh}.layout{margin:0;border-radius:0;border-left:0;border-right:0;min-height:100dvh}.sidebar{width:52px;flex-basis:52px;padding:12px 6px}.sidebar.expanded{position:fixed;left:0;top:0;bottom:0;width:196px;flex-basis:196px;z-index:70;box-shadow:18px 0 44px rgba(15,23,42,.28);align-items:stretch}.main{padding:0 14px 44px}.page-head{flex-direction:column}.page-head .row{width:100%}.grid,.kpi-row{grid-template-columns:repeat(auto-fit,minmax(min(150px,100%),1fr))}.modal-bg{padding:16px 10px}.modal{padding:20px}.drawer{width:94vw;padding:18px}.subnav{flex-wrap:nowrap;overflow-x:auto;padding-bottom:4px;overscroll-behavior-x:contain}.subnav-item{flex:0 0 auto}#toast-root{left:12px;right:12px;max-width:none}.bulk-bar{bottom:12px}}
 @media(max-width:480px){.sidebar{width:48px;flex-basis:48px}.main{padding:0 12px 40px}.topbar{gap:7px;padding:12px 0}.topbar .ws-switch{max-width:44vw;overflow:hidden;text-overflow:ellipsis}.usage-pill{font-size:12px;padding:6px 9px}.card,.kpi{padding:14px}.stat-value{font-size:24px}h1{font-size:22px}table{min-width:560px}.login-wrap{padding:14px}.login-card{padding:24px 18px}.gs-head .btn-ghost{width:100%}.shortcut-list li{align-items:flex-start;flex-direction:column;gap:5px}}
 .icon{flex:0 0 auto;display:inline-block;vertical-align:-4px}
 .nav-icon{display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px}
@@ -727,12 +727,21 @@ function refreshTransport() {
     setLiveFromMailboxes(window._mailboxes);
   }).catch(function () {});
 }
+function displayNameOf(person) {
+  person = person || {};
+  var name = String(person.name || "").trim();
+  var email = String(person.email || "").trim();
+  return name && name.toLowerCase() !== email.toLowerCase() ? name : email;
+}
 function presenceHtml() {
-  var n = presenceUsers.length;
-  var names = presenceUsers.map(function (u) { return u.email || u.user_id || "Teammate"; });
-  var label = n === 1 ? "1 online" : n + " online";
-  var title = names.length ? names.join(", ") : "No teammates online right now";
-  return '<div class="presence" title="' + esc(title) + '"><span class="presence-dot' + (n ? "" : " off") + '"></span><span>' + esc(label) + "</span></div>"
+  var myEmail = me ? String(me.email || "").toLowerCase() : "";
+  var others = presenceUsers.filter(function (u) {
+    return String(u.email || "").toLowerCase() !== myEmail;
+  });
+  var names = others.map(function (u) { return displayNameOf(u) || "Teammate"; });
+  var label = names.length ? (names.length + 1) + " online" : "Online";
+  var title = names.length ? "Online now: " + names.join(", ") : "You are online";
+  return '<div class="presence" title="' + esc(title) + '"><span class="presence-dot"></span><span>' + esc(label) + "</span></div>"
     + (names.length ? '<div class="presence-names">' + esc(names.join(", ")) + "</div>" : "");
 }
 function transportSidebarHtml() {
@@ -896,17 +905,20 @@ function shell(content) {
   }).join("");
   var email = me ? (me.email || "") : "";
   var wsName = me ? (me.org_name || "My Workspace") : "My Workspace";
-  var topbar = '<header class="topbar"><span class="ws-menu-wrap"><button class="ws-switch" id="ws-switch-btn" aria-haspopup="menu" aria-expanded="false" onclick="toggleWorkspaceMenu()" title="Switch workspace">' + esc(wsName) + ' ' + icon("chevron-down", 16) + '</button><span id="ws-menu"></span></span>'
+  var topbar = '<header class="topbar"><span class="ws-menu-wrap"><button class="ws-switch" id="ws-switch-btn" aria-haspopup="menu" aria-expanded="false" onclick="toggleWorkspaceMenu()" title="' + esc(wsName) + '">' + esc(wsName) + ' ' + icon("chevron-down", 16) + '</button><span id="ws-menu"></span></span>'
     + '<button class="btn-ghost btn-sm" onclick="openPalette()">' + icon("search", 16) + 'Search \u00B7 Ctrl K</button><span class="spacer"></span>'
     + '<span class="usage-pill" id="usage-pill">All features included</span>'
     + '<button class="btn-ghost btn-sm" onclick="openHelp()" aria-label="Help and keyboard shortcuts">' + icon("help", 16) + 'Help</button>'
     + '<button class="icon-btn" title="Notifications" aria-label="Notifications" onclick="go(' + q("settings") + ')">' + icon("bell", 20) + '</button>'
     + '<button class="icon-btn" title="Toggle dark mode" aria-label="Toggle dark mode" onclick="toggleDark()">' + icon("moon", 20) + '</button>'
-    + '<button class="avatar-btn" title="' + esc((me && me.name ? me.name + " \u00B7 " : "") + email) + '" aria-label="Your profile" onclick="go(' + q("settings-profile") + ')">' + avatarHtml(me) + "</button></header>";
+    + '<button class="avatar-btn" title="' + esc(displayNameOf(me) || email) + '" aria-label="Your profile" onclick="go(' + q("settings-profile") + ')">' + avatarHtml(me) + "</button>"
+    + '<button class="btn-ghost btn-sm" onclick="logout()">Sign out</button></header>';
   el("app").innerHTML = '<a class="skip-link" href="#main-content">Skip to main content</a><div class="layout"><aside class="sidebar' + (expanded ? " expanded" : "") + '"><div class="brand"><span class="flame" aria-hidden="true">' + icon("flame", 20) + '</span><span class="brand-name">Warmbly</span></div>' + nav
     + '<button class="rail-toggle" onclick="toggleRail()" aria-expanded="' + (expanded ? "true" : "false") + '" title="' + (expanded ? "Collapse navigation" : "Expand navigation") + '" aria-label="' + (expanded ? "Collapse navigation" : "Expand navigation") + '">' + icon(expanded ? "chevrons-left" : "chevrons-right", 18) + (expanded ? "<span>Collapse</span>" : "") + "</button>"
     + '<div class="side-foot"><div id="side-transport">' + transportSidebarHtml() + '</div><div id="side-presence">' + presenceHtml() + "</div>"
-    + '<div style="margin-top:12px">' + esc(email) + '<br><a href="#" onclick="logout();return false">Sign out</a></div></div></aside>'
+    + '<div style="margin-top:12px"><div class="strong">' + esc(displayNameOf(me) || email) + '</div>'
+    + (me && me.name && String(me.name).toLowerCase() !== email.toLowerCase() ? '<div class="muted">' + esc(email) + "</div>" : "")
+    + '<button class="btn-ghost btn-sm" style="margin-top:8px" onclick="logout()">Sign out</button></div></div></aside>'
     + '<main class="main" id="main-content" tabindex="-1">' + topbar
     + (activeTab === "settings"
       ? '<div class="settings-layout">' + settingsNavHtml() + '<div class="settings-body">' + content + "</div></div>"
@@ -2210,7 +2222,8 @@ function paintContacts() {
   var rows = contacts.map(function (c) {
     return '<tr><td class="check-cell"><input type="checkbox" aria-label="Select contact ' + esc(c.email) + '"'
       + (window._contactChecked[c.id] ? " checked" : "") + ' onchange="contactToggle(' + q(c.id) + ',this)"></td>'
-      + '<td><span class="strong">' + esc(contactName(c)) + '</span><div class="muted">' + esc(c.email) + "</div></td>"
+      + '<td><span class="strong">' + esc(contactName(c)) + "</span>"
+      + (contactName(c) !== c.email ? '<div class="muted">' + esc(c.email) + "</div>" : "") + "</td>"
       + "<td>" + esc(c.company || "—") + '<div class="muted">' + esc(c.title || "") + "</div></td>"
       + "<td>" + statusBadge(c.status) + "</td>"
       + '<td class="muted">' + fmtDate(c.created_at) + "</td>"
@@ -2330,7 +2343,9 @@ function newList() {
 function viewListContacts(id) {
   api("/api/lists/" + id + "/contacts").then(function (contacts) {
     var rows = (contacts || []).map(function (c) {
-      return '<tr><td><span class="strong">' + esc(((c.first_name || "") + " " + (c.last_name || "")).trim() || c.email) + '</span><div class="muted">' + esc(c.email) + "</div></td><td>" + esc(c.company || "—") + "</td></tr>";
+      var contactName = ((c.first_name || "") + " " + (c.last_name || "")).trim();
+      return '<tr><td><span class="strong">' + esc(contactName || c.email) + "</span>"
+        + (contactName ? '<div class="muted">' + esc(c.email) + "</div>" : "") + "</td><td>" + esc(c.company || "—") + "</td></tr>";
     });
     showResult("List contacts", table(["Contact", "Company"], rows));
   }).catch(function (e) { toast(e.message || e, "error"); });
@@ -5025,8 +5040,9 @@ function viewSettingsProfile() {
     shell(head("Profile Settings", "Your account, profile picture, appearance and password.")
       + '<div class="card"><h2>Profile picture</h2>'
       + '<div class="profile-pic-row">' + avatarHtml(p, "avatar-lg")
-      + '<div style="flex:1;min-width:230px"><div class="strong">' + esc(p.name || p.email || "") + "</div>"
-      + '<div class="muted">' + esc(p.email || "") + " \u00B7 " + esc(p.role || "member")
+      + '<div style="flex:1;min-width:230px"><div class="strong">' + esc(displayNameOf(p)) + "</div>"
+      + '<div class="muted">' + (p.name && String(p.name).toLowerCase() !== String(p.email || "").toLowerCase()
+          ? esc(p.email || "") + " \u00B7 " : "") + esc(p.role || "member")
       + (p.org_name ? " in " + esc(p.org_name) : "") + "</div>"
       + '<p class="help">Shown in the top bar and next to your name in member lists. '
       + "PNG, JPEG, GIF or WebP, up to 2 MB. Without a picture, your initials are shown.</p>"
@@ -5131,9 +5147,11 @@ function viewSettingsMembers() {
         return '<option value="' + esc(role) + '"' + (m.role === role ? " selected" : "") + ">" + esc(role) + "</option>";
       }).join("");
       return '<tr><td><div class="member-cell">' + avatarHtml(m, "avatar-sm")
-        + '<div><span class="strong">' + esc(m.name || m.email) + '</span>'
+        + '<div><span class="strong">' + esc(displayNameOf(m)) + '</span>'
         + (m.is_current_user ? ' <span class="muted">(you)</span>' : "")
-        + '<div class="muted">' + esc(m.email) + "</div></div></div></td>"
+        + (m.name && String(m.name).toLowerCase() !== String(m.email || "").toLowerCase()
+            ? '<div class="muted">' + esc(m.email) + "</div>" : "")
+        + "</div></div></td>"
         + '<td><select class="inline-select" aria-label="Role for ' + esc(m.email) + '" onchange="changeMemberRole(' + q(m.id) + ',this.value)">' + options + "</select></td>"
         + '<td class="muted">' + fmtDate(m.created_at) + "</td>"
         + '<td><button class="btn-danger btn-sm" onclick="removeMember(' + q(m.id) + ')">Remove</button></td></tr>';

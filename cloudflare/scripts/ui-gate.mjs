@@ -109,6 +109,14 @@ check("no line-clamp truncation anywhere", !html.includes("line-clamp"));
 // wrap, never squeeze side by side and clip.
 check("kpi label/value/note stack full-width and wrap",
   html.includes(".kpi>.kpi-label,.kpi>.kpi-value,.kpi>.kpi-note{flex:1 1 100%;min-width:0;white-space:normal"));
+// Sign out reachable without scrolling: top-bar button plus a sticky
+// sidebar whose footer stays in the viewport. Presence shows the person
+// once (name, or email only when no name), never email twice.
+check("sign out in top bar and sticky sidebar",
+  (html.match(/>Sign out<\/button>/g) || []).length >= 2
+  && html.includes(".sidebar{position:sticky;top:14px;height:calc(100vh - 28px)"));
+check("presence dedupes name and email",
+  html.includes("function displayNameOf(person)") && html.includes('var label = names.length ? (names.length + 1) + " online" : "Online"'));
 check("alert KPI card present with full description",
   html.includes('class="kpi kpi-btn kpi-alert"')
   && html.includes("Health, DNS, bounce, or deliverability warnings"));
