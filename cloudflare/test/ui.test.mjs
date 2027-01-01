@@ -85,6 +85,69 @@ const CONTRACT_PATHS = [
   "/api/ai/subject-lines",
   "/api/attachments",
   "/api/realtime",
+  // Phase 3 settings/agency/developer surfaces (existing p0 APIs).
+  "/api/api-keys/:id/revoke",
+  "/api/notifications/preferences",
+  "/api/notifications/push/test",
+  "/api/workspaces",
+  "/api/workspaces/usage",
+  "/api/workspaces/provision",
+  "/api/workspaces/:id",
+  "/api/agency/switcher",
+  "/api/blocklist",
+  "/api/blocklist/:id",
+  "/api/blocklist/check",
+  "/api/blocklist/import",
+  "/api/blocklist/settings",
+  "/api/tags",
+  "/api/tags/:id",
+  "/api/tags/:id/merge",
+  "/api/custom-variables",
+  "/api/custom-variables/:id",
+  "/api/labels",
+  "/api/labels/:id",
+  "/api/labels/settings",
+  "/api/tracking-domains",
+  "/api/tracking-domains/:id",
+  "/api/tracking-domains/:id/verify",
+  "/api/deliverability/esp-rules",
+  "/api/deliverability/esp-rules/:id",
+  "/api/deliverability/domain-caps",
+  "/api/deliverability/domain-caps/:id",
+  "/api/developer/connected-agents",
+  "/api/developer/connected-agents/:id",
+  "/api/developer/mcp-tools",
+  "/api/developer/endpoint-count",
+  "/api/openapi.json",
+  "/api/jobs",
+  "/api/integrations2",
+  "/api/integrations2/:provider",
+  "/api/integrations2/:provider/test",
+  "/api/integrations2/:provider/sync",
+  "/api/webhooks-v2",
+  "/api/webhooks-v2/summary",
+  "/api/webhooks-v2/events",
+  "/api/webhooks-v2/deliveries",
+  "/api/webhooks-v2/:id",
+  "/api/webhooks-v2/:id/test",
+  "/api/webhooks-v2/:id/deliveries",
+  "/api/webhooks-v2/:id/rotate-secret",
+  "/api/webhooks-v2/deliveries/:id/replay",
+  "/api/clients",
+  "/api/clients/:id",
+  "/api/clients/:id/invite",
+  "/api/clients/:id/permissions",
+  "/api/clients/:id/campaigns",
+  "/api/branding",
+  "/api/branding/verify",
+  "/api/provisioning/orders",
+  "/api/provisioning/status",
+  "/api/provisioning/domains/search",
+  "/api/provisioning/orders/:id/purchase",
+  "/api/provisioning/orders/:id/cancel",
+  "/api/provisioning/orders/:id/dns/plan",
+  "/api/provisioning/orders/:id/dns/apply",
+  "/api/provisioning/orders/:id/mailboxes",
 ];
 
 function contractRegex(path) {
@@ -242,7 +305,7 @@ test("settings: members, providers, billing, integrations, AI, system", () => {
     "microsoft_client_id", "microsoft_client_secret",
     "/oauth/callback", "can_manage_instance",
     "Billing", "/api/billing/checkout", "/api/billing/portal",
-    "Manage billing", "Upgrade to", "usageBar",
+    "Manage billing", "usageBar", "Every feature stays available",
     "stripe_secret_key", "stripe_webhook_secret",
     "stripe_price_starter", "stripe_price_growth", "stripe_price_scale",
     "Integrations", "slack_webhook_url", "hubspot_token", "pipedrive_token",
@@ -269,6 +332,28 @@ test("inbox, CRM, automations, contacts, deliverability preserved", () => {
   ]) {
     assert.ok(UI_HTML.includes(marker), "feature marker " + marker);
   }
+});
+
+test("settings phase 3: persistent sub-nav, block list, tags, labels, DFY", () => {
+  for (const marker of [
+    "settings-nav", "Search settings", "filterSettingsNav",
+    "Account Settings", "Workspace Settings", "Plan & Billing", "Profile Settings",
+    "Block List", "never emailed", "/api/blocklist/check", "Import", "Export CSV",
+    "Tag Manager", "/merge", "Additional Fields", "field_type", "Move up",
+    "AI Reply Labels", "Test the classifier", "Categorization prompt",
+    "Deliverability Settings", "Tracking domains", "Provider matching", "Per-domain daily caps",
+    "Account API Keys", "Workspace API Keys", "shown once", "Connected apps and MCP",
+    "MCP endpoint", "Client Access", "Preview as client", "Edit branding",
+    "DFY Subscriptions", "Buy DFY inboxes", "dfyWizard", "Nothing has been charged yet",
+    "event-picker", "Select all events", "Delivery log", "Rotate secret",
+    "bring your own key", "Claude", "Gemini", "DeepSeek", "Test connection",
+    "Notifications", "Notification preferences",
+  ]) {
+    assert.ok(UI_HTML.includes(marker), "phase3 marker " + marker);
+  }
+  // No freemium/pricing gating language in settings surfaces.
+  assert.ok(!UI_HTML.includes("Upgrade to"));
+  assert.ok(!UI_HTML.includes("pricing modal"));
 });
 
 test("every referenced API path is in the contract", () => {
