@@ -12,7 +12,8 @@ import { cancelPendingForContact } from "./sequence.js";
 
 export { WorkspaceRoom };
 
-const VERSION = "3.0.0";
+const VERSION = "4.0.0";
+const SCHEMA_VERSION = "4";
 let v2 = null;
 let p0 = null;
 function getP0() {
@@ -189,9 +190,18 @@ const TABLES = [
 ];
 async function migrate(env) {
   if (migrated) return;
+  // Fast path: one meta lookup per cold isolate instead of hundreds of
+  // CREATE/PRAGMA round-trips (which delayed WebSocket upgrades past QA
+  // timeouts). Full additive migration runs once per SCHEMA_VERSION.
+  try {
+    const row = await one(env, `SELECT value FROM _schema_meta WHERE key='version'`);
+    if (row && row.value === SCHEMA_VERSION) { migrated = true; return; }
+  } catch {}
   await env.DB.batch(TABLES.map((sql) => env.DB.prepare(sql)));
   await getV2().migrateV2(env);
   await getP0().migrate(env);
+  await run(env, `CREATE TABLE IF NOT EXISTS _schema_meta (key TEXT PRIMARY KEY, value TEXT)`);
+  await run(env, `INSERT INTO _schema_meta (key, value) VALUES ('version', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`, SCHEMA_VERSION);
   migrated = true;
 }
 async function logActivity(env, orgId, action, entityType, entityId, detail, actor = "system") {

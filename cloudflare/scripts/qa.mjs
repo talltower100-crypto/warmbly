@@ -53,7 +53,7 @@ async function main() {
   const health = await api("/health");
   check("health ok + live transport", health.status === 200 && health.data?.status === "ok" && health.data?.transport === "live", JSON.stringify(health.data));
   check("health bindings: kv/ai/realtime", health.data?.storage_backend === "kv" && health.data?.ai === true && health.data?.realtime === true);
-  check("health version 3.x", /^3\./.test(health.data?.version || ""));
+  check("health version 4.x", /^4\./.test(health.data?.version || ""));
   const ui = await api("/");
   check("dashboard served, no simulated-transport claim", ui.status === 200 && ui.text.includes("Warmbly") && !ui.text.includes("Simulated transport"));
 
@@ -223,7 +223,7 @@ async function main() {
   check("realtime presence + live event over WebSocket", rt.ok && rt.events.some((e) => e.type === "presence" || e.type === "hello"), rt.detail);
 
   // ---- P0 (S1-S28) representative live checks ----
-  const p0gets = ["/api/authenticate","/api/openapi.json","/api/credits","/api/webhooks-v2/events","/api/security/login-activity","/api/audit-logs","/api/tags","/api/custom-variables","/api/leads","/api/labels","/api/deliverability/vitals","/api/tracking-domains","/api/blocklist","/api/placement/tests","/api/verify/tasks","/api/inbox2/threads","/api/reply-agent/rules","/api/notifications","/api/copilot/kb","/api/prospects/lists","/api/analytics/overview","/api/clients","/api/branding","/api/workspaces/groups","/api/developer/endpoint-count","/api/integrations2","/api/jobs","/api/failed-sends"];
+  const p0gets = ["/api/authenticate","/api/openapi.json","/api/credits","/api/webhooks-v2/events","/api/security/login-activity","/api/audit-logs","/api/tags","/api/custom-variables","/api/leads","/api/labels","/api/deliverability/vitals","/api/tracking-domains","/api/blocklist","/api/placement/tests","/api/verify/tasks","/api/inbox2/threads","/api/reply-agent/rules","/api/notifications","/api/copilot/kb","/api/prospects/lists","/api/analytics/overview","/api/clients","/api/branding","/api/workspaces/groups","/api/developer/endpoint-count","/api/integrations2","/api/jobs","/api/failed-sends","/api/provisioning/orders","/api/lead-finder/searches","/api/dialer/numbers","/api/visitors","/api/voice-agents","/api/enterprise/sso","/api/lifecycle/segments","/api/templates","/api/scoring/leads","/api/benchmarks","/api/packaging"];
   let p0ok = 0; const p0bad = [];
   for (const path of p0gets) { const r = await api(path, { token: tokenA }); if (r.status < 500) p0ok++; else p0bad.push(path + ":" + r.status); }
   check("P0 endpoints live (" + p0ok + "/" + p0gets.length + ")", p0bad.length === 0, p0bad.join(","));

@@ -21,7 +21,7 @@ for (const re of patterns) {
   const m = visible.match(re);
   check("no visible code fragment " + re, !m, m ? JSON.stringify(visible.slice(Math.max(0, m.index - 60), m.index + 80)) : "");
 }
-for (const section of ["tags-labels","campaign-tools","mailbox-fleet","deliverability-pro","unibox","copilot","prospects","analytics","agency","credits","security","developer"]) {
+for (const section of ["tags-labels","campaign-tools","mailbox-fleet","deliverability-pro","unibox","copilot","prospects","analytics","agency","credits","security","developer","provisioning","lead-finder","dialer","visitors","voice-chat","enterprise-sso","lifecycle","templates","benchmarks"]) {
   check("section registered: " + section, html.includes('"' + section + '"'));
 }
 console.log(failed ? "\nUI gate FAILED: " + failed : "\nUI gate passed");

@@ -30,7 +30,19 @@ import { createWorkspaces } from "./p0/workspaces.js";
 import { createAliases } from "./p0/aliases.js";
 import { createMcp } from "./p0/mcp.js";
 import { createIntegrations2 } from "./p0/integrations2.js";
-const MODULE_FACTORIES = [createPlatform, createCredits, createWebhooks2, createSecurity, createTags, createLeads, createLabels, createCopy, createSubsequences, createSafety, createMailboxControls, createTasksSteps, createDeliverability, createTrackingDomains, createGuardrails, createPlacement, createVerify, createInbox2, createReplyAgent, createNotifications, createCopilot, createEnrich, createAnalytics, createClients, createWorkspaces, createAliases, createMcp, createIntegrations2];
+import { createProvisioning } from "./p0/provisioning.js";
+import { createLeadFinder } from "./p0/lead-finder.js";
+import { createPartnerApi } from "./p0/partner-api.js";
+import { createDialer } from "./p0/dialer.js";
+import { createVisitors } from "./p0/visitors.js";
+import { createVoiceAgents } from "./p0/voice-agents.js";
+import { createEnterpriseIdentity } from "./p0/enterprise-identity.js";
+import { createLifecycle } from "./p0/lifecycle.js";
+import { createTemplates } from "./p0/templates.js";
+import { createScoring } from "./p0/scoring.js";
+import { createBenchmarks } from "./p0/benchmarks.js";
+import { createPackaging } from "./p0/packaging.js";
+const MODULE_FACTORIES = [createPlatform, createCredits, createWebhooks2, createSecurity, createTags, createLeads, createLabels, createCopy, createSubsequences, createSafety, createMailboxControls, createTasksSteps, createDeliverability, createTrackingDomains, createGuardrails, createPlacement, createVerify, createInbox2, createReplyAgent, createNotifications, createCopilot, createEnrich, createAnalytics, createClients, createWorkspaces, createAliases, createMcp, createIntegrations2, createProvisioning, createLeadFinder, createPartnerApi, createDialer, createVisitors, createVoiceAgents, createEnterpriseIdentity, createLifecycle, createTemplates, createScoring, createBenchmarks, createPackaging];
 export function registerP0(factory) { MODULE_FACTORIES.push(factory); }
 
 export function createP0(deps) {

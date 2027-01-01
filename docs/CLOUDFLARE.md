@@ -141,3 +141,27 @@ Pipedrive and S28 connector tokens/OAuth apps; verification/enrichment
 provider keys; placement seed mailboxes; tracking/white-label DNS records;
 optional R2 enablement. No real email, charges or third-party writes happen
 without those credentials.
+
+## P2 catalog (v4, slices S29-S41)
+
+Full master plan now implemented concurrently in `cloudflare/src/p0/`
+(40 modules total) with the UI regression gate (`cloudflare/scripts/ui-gate.mjs`:
+no raw code in visible dashboard text, balanced script tags, all sections
+registered; also asserted inside live QA and unit tests). Notifications
+lives in the sidebar footer in normal flow; no floating header buttons.
+
+- S29 provisioning assistant (registrar/tenant-admin gates, order tracking,
+  DNS plan, warmup auto-enable; never resale), S30 Lead Finder search UI
+  (provider-pluggable, saved searches, enrich-to-campaign), S31 Twilio BYOK
+  dialer/SMS with consent/DNC/quiet-hours guards, S32 website visitors
+  (company-level default, provider gate), S33 SAML SSO + SCIM, S34 lifecycle
+  (consent/segments/templates/broadcasts/journeys/in-app/attribution),
+  S35 partner API, S36 templates/checkers/signature builder, S37 lead
+  scoring + send-time windows, S38 Chrome MV3 extension in
+  `cloudflare/extension/`, S39 voice/chat agents + AI site builder,
+  S40 anonymised benchmarks + affiliate, S41 flat agency packaging
+  (volume buckets, overage, soft abuse limits with raise flow).
+- Schema migration fast path via `_schema_meta` version row: cold isolates
+  do one lookup instead of hundreds of CREATE/PRAGMA round-trips.
+- Gates remain user setup only: registrar/tenant admin, data providers,
+  Twilio, visitor-ID provider, SAML IdP, Stripe, DNS records, R2 optional.
