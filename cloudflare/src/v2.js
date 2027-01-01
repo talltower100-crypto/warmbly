@@ -12,6 +12,7 @@ import { generateWarmupConversation, classifyReply, generateSequence, suggestSub
 import { notifySlack, testIntegration, syncHubSpot, syncPipedrive } from "./integrations.js";
 import { blobBackend, putBlob, getBlob, deleteBlob, putBody, getBody, migrateBodies, blobKey } from "./blobs.js";
 import { scheduleFollowUp, cancelPendingForContact, scheduleSlot, applySendingWindow } from "./sequence.js";
+import { findBlock, loadBlockSet } from "./blocklist.js";
 
 export { WorkspaceRoom };
 
@@ -231,15 +232,44 @@ export function createV2(deps) {
     return msg;
   }
 
+  // Block List (p0 deliverability module) enforcement at send time: an email
+  // or domain block added from the Unibox or Block List stops campaign sends
+  // even when the address was never individually suppressed. The table is
+  // created by the p0 migration, so a missing table means "nothing blocked".
+  async function blockedEntry(env, orgId, email) {
+    const e = String(email || "").trim().toLowerCase();
+    if (!e) return null;
+    try {
+      return await one(env,
+        `SELECT id, kind, value FROM blocklist WHERE org_id=? AND ((kind='email' AND value=?) OR (kind='domain' AND value=?)) LIMIT 1`,
+        orgId, e, domainOf(e));
+    } catch { return null; }
+  }
+  async function blockedSets(env, orgId) {
+    const emails = new Set(), domains = new Set();
+    try {
+      for (const r of await all(env, `SELECT kind, value FROM blocklist WHERE org_id=?`, orgId)) {
+        if (r.kind === "domain") domains.add(String(r.value).toLowerCase());
+        else emails.add(String(r.value).toLowerCase());
+      }
+    } catch { /* blocklist table not migrated yet */ }
+    return { emails, domains };
+  }
+
   async function deliverSend(env, send) {
     const campaign = send.campaign_id ? await one(env, `SELECT * FROM campaigns WHERE id=?`, send.campaign_id) : null;
     if (campaign && campaign.status === "paused") {
       await run(env, `UPDATE scheduled_sends SET status='paused' WHERE id=?`, send.id);
       return "held";
     }
-    const suppressed = await one(env, `SELECT id FROM suppressions WHERE org_id=? AND email=?`, send.org_id, send.to_email.toLowerCase());
-    if (suppressed) {
-      await run(env, `UPDATE scheduled_sends SET status='cancelled', error='suppressed' WHERE id=?`, send.id);
+    // Block List enforcement: exact email or domain match in suppressions
+    // or blocklist cancels the send before any transport is touched.
+    const blocked = await findBlock(one, env, send.org_id, send.to_email);
+    if (blocked) {
+      await run(env, `UPDATE scheduled_sends SET status='cancelled', error=? WHERE id=?`,
+        "blocked:" + blocked.kind + ":" + blocked.value, send.id);
+      await logActivity(env, send.org_id, "send_blocked", "scheduled_send", send.id,
+        "Blocked " + blocked.kind + " " + blocked.value + " (source: " + (blocked.source || "manual") + ")");
       return "cancelled";
     }
     const mailbox = send.mailbox_id ? await one(env, `SELECT * FROM mailboxes WHERE id=?`, send.mailbox_id) : null;
@@ -351,9 +381,9 @@ export function createV2(deps) {
     const mailboxes = await all(env, `SELECT m.* FROM campaign_mailboxes cm JOIN mailboxes m ON m.id=cm.mailbox_id WHERE cm.org_id=? AND cm.campaign_id=? AND m.status!='quarantined'`, orgId, campaign.id);
     if (!mailboxes.length) return { error: "Campaign has no sending mailboxes assigned." };
     const contacts = await all(env, `SELECT c.* FROM list_contacts lc JOIN contacts c ON c.id=lc.contact_id WHERE lc.org_id=? AND lc.list_id=? AND c.status='active'`, orgId, campaign.list_id);
-    const suppressed = new Set((await all(env, `SELECT email FROM suppressions WHERE org_id=?`, orgId)).map((r) => r.email.toLowerCase()));
+    const blockSet = await loadBlockSet(all, env, orgId);
     const enrolled = new Set((await all(env, `SELECT contact_id FROM scheduled_sends WHERE org_id=? AND campaign_id=? AND step_id=?`, orgId, campaign.id, steps[0].id)).map((r) => r.contact_id));
-    const eligible = contacts.filter((c) => !suppressed.has(c.email.toLowerCase()) && !enrolled.has(c.id));
+    const eligible = contacts.filter((c) => !blockSet.isBlocked(c.email) && !enrolled.has(c.id));
     const limit = await enforceLimit(env, orgId, "sends_per_month");
     if (!limit.ok) return { error: `Monthly send limit reached for the ${limit.plan} plan (${limit.limit}). Upgrade in Settings > Billing.` };
     const slots = [];
@@ -465,6 +495,10 @@ export function createV2(deps) {
         await run(env, `UPDATE warmup_tasks SET status='failed', error='Mailbox unavailable' WHERE id=?`, task.id);
         failed++; continue;
       }
+      if (await findBlock(one, env, from.org_id, to.email)) {
+        await run(env, `UPDATE warmup_tasks SET status='cancelled', error='blocked' WHERE id=?`, task.id);
+        continue;
+      }
       const convo = await warmupConversation(env, from.org_id);
       const opening = convo.turns?.[0] || "Hi, hope your week is going well. Let me know when you have a moment to catch up.";
       const body = opening + `\n\nref: ${task.token}`;
@@ -515,7 +549,8 @@ export function createV2(deps) {
     // Reply so the thread looks two-sided, through the recipient's transport.
     const recipient = await one(env, `SELECT * FROM mailboxes WHERE id=?`, task.to_mailbox_id);
     const sender = await one(env, `SELECT * FROM mailboxes WHERE id=?`, task.from_mailbox_id);
-    if (recipient && sender && recipient.status !== "quarantined" && !task.reply_status) {
+    if (recipient && sender && recipient.status !== "quarantined" && !task.reply_status
+      && !(await findBlock(one, env, recipient.org_id, sender.email))) {
       const convo = await warmupConversation(env, recipient.org_id);
       const replyText = (convo.turns?.[1] || "Thanks for the note, appreciate it. Let us catch up properly soon.") + `\n\nref: ${task.token}`;
       const creds = await transportCreds(env, recipient);
