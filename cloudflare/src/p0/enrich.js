@@ -589,29 +589,258 @@ export function createEnrich(deps) {
 
   const ui = `<script>
 window._prospectLists = [];
+window._prospectProviders = [];
+window._prospectSearch = "";
+window._prospectChecked = {};
+window._prospectDetail = null;
+window._prospectRowChecked = {};
+function filteredProspectLists() {
+  var needle = window._prospectSearch.toLowerCase();
+  return window._prospectLists.filter(function (l) {
+    if (!needle) return true;
+    var hay = [l.name, l.description, l.source].join(" ").toLowerCase();
+    return hay.indexOf(needle) >= 0;
+  });
+}
 function viewProspects() {
   loading("Prospects");
   Promise.all([safe(api("/api/prospects/lists"), []), safe(api("/api/prospects/providers"), { providers: [] })]).then(function (r) {
     var lists = r[0] || [], providers = (r[1] && r[1].providers) || [];
     window._prospectLists = lists;
-    var rows = lists.map(function (l) {
-      return "<tr><td><span class=\\"strong\\">" + esc(l.name) + "</span></td><td>" + esc(l.row_count || 0) + " prospects</td>"
-        + "<td class=\\"muted\\">" + fmtDate(l.created_at) + "</td>"
-        + "<td><button class=\\"btn-ghost\\" onclick=\\"importProspects(" + q(l.id) + ")\\">Import CSV</button> "
-        + "<button class=\\"btn-ghost\\" onclick=\\"addEnrichColumn(" + q(l.id) + ")\\">Add column</button> "
-        + "<button class=\\"btn-ghost\\" onclick=\\"pushProspects(" + q(l.id) + ")\\">Push to campaign</button></td></tr>";
-    });
+    window._prospectProviders = providers;
+    var total = lists.reduce(function (n, l) { return n + (Number(l.row_count) || 0); }, 0);
+    var withRows = lists.filter(function (l) { return (Number(l.row_count) || 0) > 0; }).length;
+    var connected = providers.filter(function (p) { return p.configured; }).length;
     var provRows = providers.map(function (p) {
-      return "<tr><td><span class=\\"strong\\">" + esc(p.label) + "</span></td><td>" + (p.configured ? badge("Connected", "badge-green") : badge("Needs key", "badge-amber")) + "</td>"
-        + "<td class=\\"muted\\">" + esc(p.configured ? (p.base_url || "") : p.gate) + "</td>"
-        + "<td><button class=\\"btn-ghost\\" onclick=\\"configureProvider(" + q(p.name) + "," + q(p.label) + ")\\">Configure</button></td></tr>";
+      return '<tr><td><span class="strong">' + esc(p.label) + "</span></td><td>"
+        + (p.configured ? badge("Connected", "badge-green") : badge("Needs key", "badge-amber")) + "</td>"
+        + '<td class="muted">' + esc(p.configured ? (p.base_url || "") : p.gate) + "</td>"
+        + '<td><button class="btn-ghost btn-sm" onclick="configureProvider(' + q(p.name) + "," + q(p.label) + ')">Configure</button></td></tr>';
     });
     shell(head("Prospects", "Build prospect lists, find emails with a provider waterfall, and push verified people into campaigns.",
-      '<button class="btn" onclick="newProspectList()">New prospect list</button>')
-      + table(["List", "Size", "Created", "Actions"], rows)
-      + '<div class="card"><h2>Email finder providers</h2><p class="muted">Providers run in the order you choose on a column and stop at the first email found. Credits are charged only when a result is found: find 1, website summary 0.2, AI column 0.2.</p></div>'
-      + table(["Provider", "Status", "Detail", ""], provRows));
+      '<button class="btn" onclick="newProspectList()">New prospect list</button><button class="btn-ghost" onclick="go(' + q("contacts") + ')">Import contacts instead</button>')
+      + kpiRow([
+        kpiCard("Prospect lists", lists.length, withRows + " lists have prospects", ""),
+        kpiCard("Total prospects", total, lists.length ? "Average " + Math.round(total / lists.length) + " per list" : "Import a CSV to get started", "blue"),
+        kpiCard("Finder providers", connected + " of " + providers.length, "Connected for the email waterfall", connected ? "green" : "amber"),
+        kpiCard("Credit costs", "1 / 0.2", "Email find 1 credit · website summary and AI column 0.2 each, charged only on a result", "rose")
+      ])
+      + '<div class="toolbar">' + searchBox("prospect-search", "Search prospect lists", window._prospectSearch, "prospectSearchInput(this)", "clearProspectSearch()")
+      + '<span class="result-count" id="prospect-count"></span></div>'
+      + '<div id="prospect-chips"></div><div id="prospect-bulk"></div><div id="prospect-results"></div>'
+      + '<div class="card"><h2>Email finder providers</h2><p class="muted" style="margin:0">Providers run in the order you choose on a column and stop at the first email found. '
+      + "Credits are charged only when a result is found: find 1, website summary 0.2, AI column 0.2. Browsing and importing stay available even at zero credits.</p></div>"
+      + (provRows.length ? table(["Provider", "Status", "Detail", "Actions"], provRows)
+          : emptyState("No finder providers", "Connect a provider to run email-finder waterfall columns on your prospect lists.", "")));
+    paintProspects();
   }).catch(function (e) { failView("Prospects", e); });
+}
+function prospectSearchInput(node) {
+  window._prospectSearch = String(node.value || "").trim();
+  paintProspects();
+}
+function clearProspectSearch() {
+  window._prospectSearch = "";
+  var node = el("prospect-search");
+  if (node) node.value = "";
+  paintProspects();
+}
+function prospectToggle(id, box) {
+  window._prospectChecked[id] = !!box.checked;
+  paintProspectBulk();
+}
+function prospectToggleAll(box) {
+  filteredProspectLists().forEach(function (l) { window._prospectChecked[l.id] = !!box.checked; });
+  paintProspects();
+}
+function clearProspectSelection() {
+  window._prospectChecked = {};
+  paintProspects();
+}
+function paintProspectBulk() {
+  var node = el("prospect-bulk");
+  if (!node) return;
+  var ids = selectedIds(window._prospectChecked);
+  node.innerHTML = bulkBar(ids.length, ids.length === 1 ? "list" : "lists",
+    '<button class="btn-ghost btn-sm" onclick="exportProspectLists()">Export CSV</button>'
+    + '<button class="btn-danger btn-sm" onclick="bulkDeleteProspectLists()">Delete lists</button>',
+    "clearProspectSelection()");
+}
+function paintProspects() {
+  var results = el("prospect-results");
+  if (!results) return;
+  var lists = filteredProspectLists();
+  var count = el("prospect-count");
+  if (count) count.textContent = "Showing " + lists.length + " of " + window._prospectLists.length + " lists";
+  var chips = [];
+  if (window._prospectSearch) chips.push({ label: "Search: " + window._prospectSearch, clear: "clearProspectSearch()" });
+  el("prospect-chips").innerHTML = filterChips(chips, "clearProspectSearch()");
+  paintProspectBulk();
+  if (!window._prospectLists.length) {
+    results.innerHTML = emptyState("No prospect lists yet", "Create a list, import a CSV of names and companies, then enrich it with email-finder, website and AI columns before pushing verified people into a campaign.",
+      '<button class="btn" onclick="newProspectList()">New prospect list</button>');
+    return;
+  }
+  if (!lists.length) {
+    results.innerHTML = emptyState("No lists match", "No prospect list matches your search. Clear it to see every list again.",
+      '<button class="btn-ghost" onclick="clearProspectSearch()">Clear search</button>');
+    return;
+  }
+  var allChecked = lists.every(function (l) { return window._prospectChecked[l.id]; });
+  var rows = lists.map(function (l) {
+    return '<tr><td class="check-cell"><input type="checkbox" aria-label="Select list ' + esc(l.name) + '"'
+      + (window._prospectChecked[l.id] ? " checked" : "") + ' onchange="prospectToggle(' + q(l.id) + ',this)"></td>'
+      + '<td><span class="strong">' + esc(l.name) + '</span><div class="muted">' + esc(l.description || "") + "</div></td>"
+      + "<td>" + (l.row_count || 0) + ' prospects</td>'
+      + "<td>" + badge(String(l.source || "manual").replace(/_/g, " "), "badge-gray") + "</td>"
+      + '<td class="muted">' + fmtDate(l.created_at) + "</td>"
+      + '<td><div class="row-tight"><button class="btn btn-sm" onclick="openProspectList(' + q(l.id) + ')">Open</button>'
+      + '<button class="btn-ghost btn-sm" onclick="importProspects(' + q(l.id) + ')">Import CSV</button>'
+      + '<button class="btn-ghost btn-sm" onclick="addEnrichColumn(' + q(l.id) + ')">Add column</button>'
+      + '<button class="btn-ghost btn-sm" onclick="pushProspects(' + q(l.id) + ')">Push to campaign</button>'
+      + '<button class="btn-ghost btn-sm" onclick="renameProspectList(' + q(l.id) + ')">Rename</button>'
+      + '<button class="btn-danger btn-sm" onclick="deleteProspectList(' + q(l.id) + ')">Delete</button></div></td></tr>';
+  });
+  results.innerHTML = '<div class="table-wrap"><table><thead><tr>'
+    + '<th class="check-cell"><input type="checkbox" aria-label="Select all shown lists"' + (allChecked ? " checked" : "") + ' onchange="prospectToggleAll(this)"></th>'
+    + "<th>List</th><th>Size</th><th>Source</th><th>Created</th><th>Actions</th>"
+    + "</tr></thead><tbody>" + rows.join("") + "</tbody></table></div>";
+}
+function exportProspectLists() {
+  var ids = selectedIds(window._prospectChecked);
+  var rows = [["List", "Description", "Prospects", "Source", "Created"]];
+  window._prospectLists.filter(function (l) { return ids.indexOf(String(l.id)) >= 0; }).forEach(function (l) {
+    rows.push([l.name, l.description || "", l.row_count || 0, l.source || "", l.created_at || ""]);
+  });
+  downloadCsv("prospect-lists.csv", rows);
+}
+function bulkDeleteProspectLists() {
+  var ids = selectedIds(window._prospectChecked);
+  if (!ids.length) return;
+  confirmModal("Delete " + ids.length + (ids.length === 1 ? " prospect list?" : " prospect lists?"),
+    "Their prospect rows and enrichment columns will be removed. Contacts already pushed into campaigns stay put.",
+    "Delete " + ids.length + (ids.length === 1 ? " list" : " lists"), function () {
+      window._prospectChecked = {};
+      return runBulk(ids, function (id) {
+        return api("/api/prospects/lists/" + id, { method: "DELETE" });
+      }, "Prospect lists deleted");
+    });
+}
+function renameProspectList(id) {
+  var list = window._prospectLists.filter(function (l) { return String(l.id) === String(id); })[0];
+  openForm("Rename prospect list", [
+    { name: "name", label: "List name", value: list ? list.name : "" },
+    { name: "description", label: "Description", value: list ? (list.description || "") : "" }
+  ], function (d) {
+    return api("/api/prospects/lists/" + id, { method: "PATCH", body: d }).then(function () { toast("List updated.", "success"); });
+  }, "Save list");
+}
+function deleteProspectList(id) {
+  var list = window._prospectLists.filter(function (l) { return String(l.id) === String(id); })[0];
+  confirmModal("Delete this prospect list?",
+    (list ? list.name + " and its " + (list.row_count || 0) + " prospects will be removed." : "Its prospects will be removed.")
+    + " Contacts already pushed into campaigns stay put.",
+    "Delete list", function () {
+      return api("/api/prospects/lists/" + id, { method: "DELETE" }).then(function () {
+        toast("Prospect list deleted.", "success");
+        render();
+      });
+    });
+}
+function verificationBadge(status) {
+  var s = String(status || "").toLowerCase();
+  if (!s) return badge("Not verified", "badge-gray");
+  if (s === "valid") return badge("Verified", "badge-green");
+  if (s === "invalid") return badge("Invalid", "badge-red");
+  return badge(s.replace(/_/g, " "), "badge-amber");
+}
+function openProspectList(id) {
+  api("/api/prospects/lists/" + id + "?limit=300").then(function (detail) {
+    window._prospectDetail = detail;
+    window._prospectRowChecked = {};
+    var rows = detail.rows || [];
+    var columns = detail.columns || [];
+    var withEmail = rows.filter(function (r) { return r.email; }).length;
+    var verified = rows.filter(function (r) { return String(r.verification_status || "").toLowerCase() === "valid"; }).length;
+    var headers = ["Select", "Prospect", "Company", "Verification"].concat(columns.map(function (c) { return c.name; }));
+    var bodyRows = rows.slice(0, 200).map(function (r) {
+      var name = ((r.first_name || "") + " " + (r.last_name || "")).trim() || r.email || "Prospect";
+      var cells = columns.map(function (c) {
+        var value = r.values ? r.values[c.id] : "";
+        return "<td>" + esc(value == null || value === "" ? "—" : value) + "</td>";
+      }).join("");
+      return '<tr><td class="check-cell"><input type="checkbox" aria-label="Select prospect ' + esc(r.email || name) + '" onchange="prospectRowToggle(' + q(r.id) + ',this)"></td>'
+        + '<td><span class="strong">' + esc(name) + '</span><div class="muted">' + esc(r.email || "No email yet") + "</div></td>"
+        + "<td>" + esc(r.company || "—") + '<div class="muted">' + esc(r.title || r.domain || "") + "</div></td>"
+        + "<td>" + verificationBadge(r.verification_status) + "</td>" + cells + "</tr>";
+    });
+    openModal(detail.name || "Prospect list",
+      kpiRow([
+        kpiCard("Prospects", rows.length, rows.length > 200 ? "Showing the first 200 rows" : "In this list", ""),
+        kpiCard("With email", withEmail, pct(withEmail, rows.length) + " of prospects", "blue"),
+        kpiCard("Verified", verified, pct(verified, withEmail) + " of emailed prospects", "green"),
+        kpiCard("Enrichment columns", columns.length, columns.length ? columns.map(function (c) { return c.name; }).join(", ") : "Add a finder, website or AI column", "amber")
+      ])
+      + '<div id="prospect-row-bulk"></div>'
+      + (bodyRows.length ? '<div class="table-wrap"><table><thead><tr>' + headers.map(function (h) { return "<th>" + esc(h) + "</th>"; }).join("") + "</tr></thead><tbody>" + bodyRows.join("") + "</tbody></table></div>"
+          : emptyState("No prospects in this list", "Import a CSV with names, companies and domains, then run enrichment columns to find and verify emails.",
+              '<button class="btn" onclick="importProspects(' + q(id) + ')">Import CSV</button>'))
+      + '<div class="row" style="margin-top:16px"><button class="btn" onclick="importProspects(' + q(id) + ')">Import CSV</button>'
+      + '<button class="btn-ghost" onclick="addEnrichColumn(' + q(id) + ')">Add enrichment column</button>'
+      + '<button class="btn-ghost" onclick="pushProspects(' + q(id) + ')">Push to campaign</button>'
+      + '<button class="btn-ghost" onclick="exportProspectRows()">Export CSV</button>'
+      + '<button class="btn-ghost" onclick="closeForm()">Close</button></div>', true);
+  }).catch(function (e) { toast(e.message || e, "error"); });
+}
+function prospectRowToggle(id, box) {
+  window._prospectRowChecked[id] = !!box.checked;
+  var node = el("prospect-row-bulk");
+  if (!node) return;
+  var ids = selectedIds(window._prospectRowChecked);
+  node.innerHTML = bulkBar(ids.length, ids.length === 1 ? "prospect" : "prospects",
+    '<button class="btn-ghost btn-sm" onclick="exportProspectRows()">Export selected</button>'
+    + '<button class="btn-ghost btn-sm" onclick="suppressProspectRows()">Suppress selected</button>',
+    "clearProspectRowSelection()");
+}
+function clearProspectRowSelection() {
+  window._prospectRowChecked = {};
+  if (window._prospectDetail) openProspectList(window._prospectDetail.id);
+}
+function exportProspectRows() {
+  var detail = window._prospectDetail;
+  if (!detail) return;
+  var ids = selectedIds(window._prospectRowChecked);
+  var columns = detail.columns || [];
+  var rows = [["Email", "First name", "Last name", "Company", "Title", "Domain", "Verification"].concat(columns.map(function (c) { return c.name; }))];
+  (detail.rows || []).filter(function (r) { return !ids.length || ids.indexOf(String(r.id)) >= 0; }).forEach(function (r) {
+    rows.push([r.email || "", r.first_name || "", r.last_name || "", r.company || "", r.title || "", r.domain || "", r.verification_status || ""]
+      .concat(columns.map(function (c) { return (r.values && r.values[c.id]) || ""; })));
+  });
+  downloadCsv(String(detail.name || "prospects").split(" ").join("-").toLowerCase() + ".csv", rows);
+}
+function suppressProspectRows() {
+  var detail = window._prospectDetail;
+  if (!detail) return;
+  var ids = selectedIds(window._prospectRowChecked);
+  var targets = (detail.rows || []).filter(function (r) { return ids.indexOf(String(r.id)) >= 0 && r.email; });
+  if (!targets.length) { toast("Selected prospects have no email address to suppress yet.", "error"); return; }
+  confirmModal("Suppress " + targets.length + (targets.length === 1 ? " address?" : " addresses?"),
+    "Suppressed addresses are never enrolled in a campaign and are skipped when prospects are pushed.",
+    "Suppress " + targets.length + (targets.length === 1 ? " address" : " addresses"), function () {
+      var chain = Promise.resolve();
+      var done = 0;
+      targets.forEach(function (r) {
+        chain = chain.then(function () {
+          return api("/api/suppressions", { method: "POST", body: { email: r.email, reason: "manual" } })
+            .then(function () { done += 1; }).catch(function () {});
+        });
+      });
+      return chain.then(function () {
+        window._prospectRowChecked = {};
+        toast(done + (done === 1 ? " address" : " addresses") + " suppressed.", "success");
+        openProspectList(detail.id);
+      });
+    });
 }
 function newProspectList() {
   openForm("New prospect list", [{ name: "name", label: "List name" }, { name: "description", label: "Description" }], function (d) {
@@ -620,16 +849,16 @@ function newProspectList() {
 }
 function importProspects(id) {
   openForm("Import prospects", [{ name: "csv", label: "CSV with a header row", type: "textarea", rows: 8,
-    help: "Columns such as first_name, last_name, company, domain, website, linkedin_url and email are recognised." }], function (d) {
+    help: "Columns such as first_name, last_name, company, domain, website, linkedin_url and email are recognised. Invalid, duplicate and suppressed rows are reported after import." }], function (d) {
     return api("/api/prospects/lists/" + id + "/import", { method: "POST", body: d }).then(function (r) {
-      toast("Imported " + (r.added || 0) + " prospects.", "success");
+      toast("Imported " + (r.added || 0) + " prospects" + (r.skipped ? ", skipped " + r.skipped : "") + ".", "success");
     });
   }, "Import");
 }
 function addEnrichColumn(id) {
   openForm("Add enrichment column", [
     { name: "name", label: "Column name" },
-    { name: "kind", label: "Column type", type: "select", options: [["email_finder", "Email finder"], ["website_intel", "Website summary"], ["ai_prompt", "AI prompt"], ["blank", "Blank column"]] },
+    { name: "kind", label: "Column type", type: "select", options: [["email_finder", "Email finder (1 credit per result)"], ["website_intel", "Website summary (0.2 credits per result)"], ["ai_prompt", "AI prompt (0.2 credits per result)"], ["blank", "Blank column"]] },
     { name: "providers", label: "Providers in waterfall order", help: "Comma separated, for email finder columns. Example: findymail, leadmagic, generic" },
     { name: "prompt", label: "AI prompt", type: "textarea", rows: 3, help: "Use {{company}} style placeholders for prospect fields." }
   ], function (d) {
@@ -649,7 +878,7 @@ function pushProspects(id) {
     if (!campaigns.length) { toast("Create a campaign first, then push prospects into it.", "error"); return; }
     openForm("Push to campaign", [{ name: "campaign_id", label: "Campaign", type: "select",
       options: campaigns.map(function (c) { return [c.id, c.name]; }) },
-      { name: "only_verified", label: "Only push verified emails", type: "checkbox" }], function (d) {
+      { name: "only_verified", label: "Only push verified emails", type: "checkbox", help: "Suppressed addresses are always skipped and counted in the result." }], function (d) {
       return api("/api/prospects/lists/" + id + "/push-to-campaign", { method: "POST", body: d }).then(function (r) {
         toast("Pushed " + r.pushed + " prospects, skipped " + r.skipped + ".", "success");
       });
