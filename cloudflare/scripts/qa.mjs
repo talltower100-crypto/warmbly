@@ -308,7 +308,7 @@ async function main() {
   // Registry vs mapping: registered extras must all be mapped sections.
   const mappedIds = [...(dashHtml.match(/var TAB_GROUPS = \{([\s\S]*?)\n\};/)?.[1] || "").matchAll(/\["([a-z-]+)",/g)].map((m) => m[1]);
   const registeredIds = [...dashHtml.matchAll(/registerSection\("([a-z-]+)",/g)].map((m) => m[1]);
-  check("48 mapped sections served", mappedIds.length === 48 && new Set(mappedIds).size === 48, mappedIds.length + " mapped");
+  check("50 mapped sections served", mappedIds.length === 50 && new Set(mappedIds).size === 50, mappedIds.length + " mapped");
   check("every registered section is mapped (none buried/lost)",
     registeredIds.length >= 20 && registeredIds.every((id) => mappedIds.includes(id)),
     registeredIds.filter((id) => !mappedIds.includes(id)).join(",") || registeredIds.length + " registered");
