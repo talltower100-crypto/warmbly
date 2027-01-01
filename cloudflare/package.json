@@ -1,12 +1,13 @@
 {
-  "description": "Warmbly — Cloudflare-native edition (Worker + D1 + Queues + Cron)",
+  "description": "Warmbly \u2014 Cloudflare-native edition (Worker + D1 + KV + Queues + Durable Objects + Workers AI + Cron)",
   "name": "warmbly-cloudflare",
   "private": true,
   "scripts": {
-    "build": "node --check src/index.js && node --check scripts/qa.mjs",
+    "build": "for f in src/*.js src/transport/*.js scripts/*.mjs; do node --check \"$f\" || exit 1; done && echo build-ok",
     "deploy": "wrangler deploy",
-    "qa": "node scripts/qa.mjs"
+    "qa": "node scripts/qa.mjs",
+    "test": "node --test test/*.test.mjs"
   },
   "type": "module",
-  "version": "1.0.0"
+  "version": "2.0.0"
 }

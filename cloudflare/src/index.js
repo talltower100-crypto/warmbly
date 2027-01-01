@@ -1,11 +1,25 @@
-// Warmbly — Cloudflare-native edition v1.
-// Single self-contained Worker module: dashboard UI + REST API + campaign/warmup
-// engines + tracking, backed by D1, Queues and Cron Triggers.
-// Transport is simulated/dry-run only: no real email is ever sent from here.
-// Connecting a mailbox provider (Gmail / Microsoft / SMTP) is what enables
-// live sending; until then sends are recorded as simulated_sent.
+// Warmbly — Cloudflare-native edition v2.
+// Worker + D1 + KV blob bodies + Queues + Durable Object realtime + Workers AI
+// + Cron. Real Gmail/Microsoft/SMTP-IMAP transport, cross-organization warmup
+// pool, follow-up sequences, billing, AI and integrations live in v2.js and
+// the slice modules; this file keeps the v1 API surface and dashboard shell.
+import { createV2, WorkspaceRoom } from "./v2.js";
+import { UI_HTML } from "./ui.js";
+import { sendMessage } from "./transport/index.js";
+import { blobBackend, putBody } from "./blobs.js";
+import { cancelPendingForContact } from "./sequence.js";
 
-const VERSION = "1.0.0";
+export { WorkspaceRoom };
+
+const VERSION = "2.0.0";
+let v2 = null;
+function getV2() {
+  if (!v2) v2 = createV2({ all, one, run, uid, nowISO, today, json, fail, bodyJSON, logActivity,
+    encryptCredential, parseEncryptionKey, hashPassword, verifyPassword, signJWT, signToken, verifyToken,
+    fireWebhooks, runAutomations, seedWorkspace, isEmail, domainOf, clampInt, sha256Hex, b64url, unb64,
+    dec, esc, rampFor });
+  return v2;
+}
 const enc = new TextEncoder();
 const dec = new TextDecoder();
 let migrated = false;
@@ -165,6 +179,7 @@ const TABLES = [
 async function migrate(env) {
   if (migrated) return;
   await env.DB.batch(TABLES.map((sql) => env.DB.prepare(sql)));
+  await getV2().migrateV2(env);
   migrated = true;
 }
 async function logActivity(env, orgId, action, entityType, entityId, detail, actor = "system") {
@@ -227,18 +242,7 @@ async function runAutomations(env, orgId, triggerType, ctx = {}) {
 }
 
 // ---------- Engines ----------
-async function processDueSends(env, limit = 100) {
-  const due = await all(env, `SELECT * FROM scheduled_sends WHERE status='queued' AND scheduled_at<=? ORDER BY scheduled_at LIMIT ?`, nowISO(), limit);
-  let sent = 0;
-  for (const s of due) {
-    await run(env, `UPDATE scheduled_sends SET status='simulated_sent', sent_at=? WHERE id=? AND status='queued'`, nowISO(), s.id);
-    if (s.mailbox_id) await run(env, `UPDATE mailboxes SET sends_total=sends_total+1, updated_at=? WHERE id=?`, nowISO(), s.mailbox_id);
-    await run(env, `INSERT INTO tracking_events (id, org_id, send_id, contact_id, campaign_id, event_type, created_at) VALUES (?,?,?,?,?,?,?)`, uid(), s.org_id, s.id, s.contact_id, s.campaign_id, "sent", nowISO());
-    await logActivity(env, s.org_id, "send_simulated", "scheduled_send", s.id, "To " + s.to_email);
-    sent++;
-  }
-  return sent;
-}
+async function processDueSends(env, limit = 100) { return getV2().processDueSends(env, limit); }
 async function enqueue(env, message) {
   if (env.JOBS && typeof env.JOBS.send === "function") {
     try { await env.JOBS.send(message); return true; } catch {}
@@ -246,77 +250,10 @@ async function enqueue(env, message) {
   return false;
 }
 async function generateWarmupTasks(env, orgId, poolId = null) {
-  if (!env.SESSION_SECRET) throw new Error("SESSION_SECRET is not configured");
-  const date = today();
-  const pools = poolId
-    ? await all(env, `SELECT * FROM warmup_pools WHERE org_id=? AND id=?`, orgId, poolId)
-    : await all(env, `SELECT * FROM warmup_pools WHERE org_id=?`, orgId);
-  let created = 0;
-  const subjects = ["Quick question on timing", "Following up on the notes", "Notes from this morning", "Checking in before the weekend", "Draft for your review", "Re: project timeline", "A couple of thoughts", "Confirming next steps"];
-  for (const pool of pools) {
-    const parts = await all(env, `SELECT p.*, m.email AS mailbox_email, m.status AS mailbox_status, m.warmup_enabled FROM warmup_participants p JOIN mailboxes m ON m.id=p.mailbox_id WHERE p.org_id=? AND p.pool_id=? AND p.status='active'`, orgId, pool.id);
-    const eligible = parts.filter((p) => p.warmup_enabled && p.mailbox_status !== "quarantined");
-    if (eligible.length < 2) continue;
-    const since = new Date(Date.now() - 7 * 86400000).toISOString();
-    const recent = await all(env, `SELECT from_mailbox_id, to_mailbox_id FROM warmup_tasks WHERE org_id=? AND created_at>=?`, orgId, since);
-    const recentPairs = new Set(recent.map((r) => r.from_mailbox_id + ">" + r.to_mailbox_id));
-    for (const sender of eligible) {
-      const already = await one(env, `SELECT COUNT(*) AS n FROM warmup_tasks WHERE org_id=? AND from_mailbox_id=? AND task_date=?`, orgId, sender.mailbox_id, date);
-      const target = rampFor(sender);
-      let toCreate = Math.max(0, target - (already?.n || 0));
-      const partners = eligible.filter((p) => p.mailbox_id !== sender.mailbox_id && domainOf(p.mailbox_email) !== domainOf(sender.mailbox_email));
-      let idx = Math.floor(Math.random() * Math.max(1, partners.length));
-      let guard = 0;
-      while (toCreate > 0 && partners.length && guard++ < target * 4) {
-        const partner = partners[idx++ % partners.length];
-        if (recentPairs.has(sender.mailbox_id + ">" + partner.mailbox_id) && guard < target * 2) continue;
-        const id = uid();
-        const token = await signToken(id, env.SESSION_SECRET);
-        await run(env, `INSERT INTO warmup_tasks (id, org_id, pool_id, from_mailbox_id, to_mailbox_id, task_date, status, token, subject, created_at) VALUES (?,?,?,?,?,?,?,?,?,?)`,
-          id, orgId, pool.id, sender.mailbox_id, partner.mailbox_id, date, "queued_simulated", token, subjects[Math.floor(Math.random() * subjects.length)], nowISO());
-        recentPairs.add(sender.mailbox_id + ">" + partner.mailbox_id);
-        created++; toCreate--;
-      }
-    }
-  }
-  if (created) await logActivity(env, orgId, "warmup_tasks_generated", "warmup_pool", poolId, created + " tasks for " + date);
-  return created;
+  const result = await getV2().generateAllWarmup(env, orgId, poolId);
+  return result.created;
 }
-async function launchCampaign(env, orgId, campaign) {
-  const steps = await all(env, `SELECT * FROM campaign_steps WHERE org_id=? AND campaign_id=? ORDER BY step_order`, orgId, campaign.id);
-  if (!steps.length) return { error: "Campaign has no steps. Add at least one step before launching." };
-  if (!campaign.list_id) return { error: "Campaign has no contact list assigned." };
-  const mailboxes = await all(env, `SELECT m.* FROM campaign_mailboxes cm JOIN mailboxes m ON m.id=cm.mailbox_id WHERE cm.org_id=? AND cm.campaign_id=? AND m.status!='quarantined'`, orgId, campaign.id);
-  if (!mailboxes.length) return { error: "Campaign has no sending mailboxes assigned." };
-  const contacts = await all(env, `SELECT c.* FROM list_contacts lc JOIN contacts c ON c.id=lc.contact_id WHERE lc.org_id=? AND lc.list_id=? AND c.status='active'`, orgId, campaign.list_id);
-  const suppressed = new Set((await all(env, `SELECT email FROM suppressions WHERE org_id=?`, orgId)).map((r) => r.email.toLowerCase()));
-  const enrolled = new Set((await all(env, `SELECT contact_id FROM scheduled_sends WHERE org_id=? AND campaign_id=? AND step_id=?`, orgId, campaign.id, steps[0].id)).map((r) => r.contact_id));
-  const eligible = contacts.filter((c) => !suppressed.has(c.email.toLowerCase()) && !enrolled.has(c.id));
-  const slots = mailboxes.map((m) => ({ mailbox: m, usedToday: 0, nextAt: Date.now() }));
-  for (const slot of slots) {
-    const row = await one(env, `SELECT COUNT(*) AS n FROM scheduled_sends WHERE mailbox_id=? AND substr(scheduled_at,1,10)=? AND status IN ('queued','simulated_sent')`, slot.mailbox.id, today());
-    slot.usedToday = row?.n || 0;
-  }
-  let scheduled = 0;
-  for (let i = 0; i < eligible.length; i++) {
-    const slot = slots[i % slots.length];
-    const cap = Math.min(slot.mailbox.daily_cap || 50, campaign.daily_cap || 50);
-    const gapMs = Math.max(slot.mailbox.spacing_minutes || 10, campaign.spacing_minutes || 10) * 60000;
-    const dayOffset = Math.floor((slot.usedToday) / Math.max(1, cap));
-    const withinDay = slot.usedToday % Math.max(1, cap);
-    const at = new Date(Date.now() + dayOffset * 86400000 + withinDay * gapMs);
-    const contact = eligible[i];
-    await run(env, `INSERT INTO scheduled_sends (id, org_id, campaign_id, step_id, contact_id, mailbox_id, to_email, subject, status, scheduled_at, tracking_token, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
-      uid(), orgId, campaign.id, steps[0].id, contact.id, slot.mailbox.id, contact.email, steps[0].subject, "queued", at.toISOString(), uid().replace(/-/g, ""), nowISO());
-    slot.usedToday++;
-    scheduled++;
-  }
-  await run(env, `UPDATE campaigns SET status='active', launched_at=?, updated_at=? WHERE id=?`, nowISO(), nowISO(), campaign.id);
-  await logActivity(env, orgId, "campaign_launched", "campaign", campaign.id, scheduled + " sends scheduled");
-  const queuedJob = await enqueue(env, { type: "process_sends", org_id: orgId, campaign_id: campaign.id });
-  if (!queuedJob) await processDueSends(env);
-  return { scheduled, skipped_suppressed_or_enrolled: contacts.length - eligible.length, mailboxes: mailboxes.length };
-}
+async function launchCampaign(env, orgId, campaign) { return getV2().launchCampaign(env, orgId, campaign); }
 
 // ---------- Seed (first-run workspace) ----------
 async function seedWorkspace(env, orgId, adminName) {
@@ -475,7 +412,11 @@ async function authenticate(req, env) {
   if (!token) return null;
   if (token.split(".").length === 3 && env.SESSION_SECRET) {
     const payload = await verifyJWT(token, env.SESSION_SECRET);
-    if (payload && payload.org_id) return { org_id: payload.org_id, user_id: payload.sub, email: payload.email, role: payload.role, via: "session" };
+    if (payload && payload.org_id && payload.sub) {
+      const user = await one(env, `SELECT id, org_id, email, role FROM users WHERE id=? AND org_id=?`, payload.sub, payload.org_id);
+      if (user) return { org_id: user.org_id, user_id: user.id, email: user.email, role: user.role, via: "session" };
+      return null;
+    }
   }
   const hash = await sha256Hex(token);
   const key = await one(env, `SELECT * FROM api_keys WHERE key_hash=?`, hash);
@@ -488,18 +429,19 @@ async function authenticate(req, env) {
 
 // ---------- Generic CRUD ----------
 const RESOURCES = {
-  mailboxes: { table: "mailboxes", fields: ["email", "display_name", "provider", "status", "daily_cap", "spacing_minutes", "warmup_enabled", "health_score"], required: ["email"], order: "created_at DESC" },
+  mailboxes: { table: "mailboxes", fields: ["email", "display_name", "provider", "status", "daily_cap", "spacing_minutes", "warmup_enabled", "health_score", "transport", "smtp_host", "smtp_port", "imap_host", "imap_port", "username", "pool_enrolled", "pool_tier"], required: ["email"], order: "created_at DESC" },
   contacts: { table: "contacts", fields: ["email", "first_name", "last_name", "company", "title", "status", "custom"], required: ["email"], order: "created_at DESC" },
   lists: { table: "lists", fields: ["name", "description"], required: ["name"], order: "created_at DESC" },
   suppressions: { table: "suppressions", fields: ["email", "reason", "source"], required: ["email"], order: "created_at DESC" },
-  campaigns: { table: "campaigns", fields: ["name", "status", "list_id", "daily_cap", "spacing_minutes", "track_opens", "track_clicks"], required: ["name"], order: "created_at DESC" },
+  campaigns: { table: "campaigns", fields: ["name", "status", "list_id", "daily_cap", "spacing_minutes", "track_opens", "track_clicks", "send_window_start", "send_window_end", "timezone"], required: ["name"], order: "created_at DESC" },
   automations: { table: "automations", fields: ["name", "trigger_type", "trigger_classification", "action_type", "action_config", "enabled"], required: ["name", "trigger_type", "action_type"], order: "created_at DESC" },
   webhooks: { table: "webhooks", fields: ["name", "url", "event_type", "enabled"], required: ["name", "url"], order: "created_at DESC" },
 };
 function presentMailbox(m) {
   if (!m) return m;
-  const { credential_encrypted, ...rest } = m;
-  return { ...rest, has_credentials: !!credential_encrypted, warmup_enabled: !!m.warmup_enabled };
+  const { credential_encrypted, sync_cursor, ...rest } = m;
+  return { ...rest, has_credentials: !!credential_encrypted, warmup_enabled: !!m.warmup_enabled,
+    pool_enrolled: !!m.pool_enrolled, last_test_ok: m.last_test_ok == null ? null : !!m.last_test_ok };
 }
 function presentAutomation(a) {
   let cfg = {};
@@ -520,7 +462,7 @@ async function listResource(env, orgId, cfg, url) {
   }
   if (cfg.table === "campaigns") {
     for (const c of rows) {
-      const s = await one(env, `SELECT COUNT(*) AS scheduled, SUM(CASE WHEN status IN ('simulated_sent','bounced') THEN 1 ELSE 0 END) AS sent FROM scheduled_sends WHERE campaign_id=?`, c.id);
+      const s = await one(env, `SELECT COUNT(*) AS scheduled, SUM(CASE WHEN status IN ('sent','simulated_sent','bounced') THEN 1 ELSE 0 END) AS sent FROM scheduled_sends WHERE campaign_id=?`, c.id);
       const steps = await one(env, `SELECT COUNT(*) AS n FROM campaign_steps WHERE campaign_id=?`, c.id);
       c.scheduled_count = s?.scheduled || 0; c.sent_count = s?.sent || 0; c.step_count = steps?.n || 0;
     }
@@ -572,6 +514,8 @@ async function updateResource(env, orgId, cfg, id, data) {
 // ---------- API ----------
 async function handleAPI(req, env, url, seg) {
   const method = req.method;
+  const publicV2 = await getV2().handlePublic(req, env, url, seg);
+  if (publicV2) return publicV2;
   // Public / setup routes
   if (seg[1] === "auth" && seg[2] === "login" && method === "POST") {
     if (!env.SESSION_SECRET) return fail("Server is not configured: SESSION_SECRET is missing", 503);
@@ -602,15 +546,19 @@ async function handleAPI(req, env, url, seg) {
   const auth = await authenticate(req, env);
   if (!auth) return fail("Authentication required", 401);
   const orgId = auth.org_id;
+  const authedV2 = await getV2().handleAuthed(req, env, url, seg, auth);
+  if (authedV2) return authedV2;
 
   if (seg[1] === "auth" && seg[2] === "me" && method === "GET") {
     const user = auth.user_id ? await one(env, `SELECT u.id, u.email, u.name, u.role, u.org_id, o.name AS org_name FROM users u JOIN organizations o ON o.id=u.org_id WHERE u.id=?`, auth.user_id) : null;
     return json(user || { org_id: orgId, via: auth.via });
   }
   if (seg[1] === "system" && method === "GET") {
-    return json({ app: env.APP_NAME || "Warmbly", version: VERSION, transport: env.TRANSPORT || "simulated",
-      transport_note: "Simulated transport: sends are recorded, not delivered. Connect a mailbox provider to enable live sending.",
-      bindings: { database: !!env.DB, queue: !!env.JOBS, session_secret: !!env.SESSION_SECRET, encryption_key: !!parseEncryptionKey(env.ENCRYPTION_KEY), setup_token: !!env.SETUP_TOKEN } });
+    return json({ app: env.APP_NAME || "Warmbly", version: VERSION, transport: "live",
+      transport_note: "Live transport: Gmail API, Microsoft Graph and SMTP/IMAP sending with inbox sync. Simulated is an explicit per-mailbox choice.",
+      storage_backend: blobBackend(env) || "d1", ai_model: env.AI_MODEL || null,
+      bindings: { database: !!env.DB, queue: !!env.JOBS, kv_bodies: !!env.BODIES, ai: !!env.AI, realtime: !!env.ROOMS,
+        session_secret: !!env.SESSION_SECRET, encryption_key: !!parseEncryptionKey(env.ENCRYPTION_KEY), setup_token: !!env.SETUP_TOKEN } });
   }
 
   // Stats
@@ -638,7 +586,7 @@ async function handleAPI(req, env, url, seg) {
       series.push({ date, sent: m.sent || 0, opens: m.open || 0, clicks: m.click || 0, replies: m.reply || 0, bounces: m.bounce || 0 });
     }
     const activityRows = await all(env, `SELECT * FROM activity WHERE org_id=? ORDER BY created_at DESC LIMIT 12`, orgId);
-    return json({ counts, events: { sent: sends, opens: events.open || 0, clicks: events.click || 0, replies: events.reply || 0, bounces: events.bounce || 0, unsubscribes: events.unsubscribe || 0 }, rates, series, activity: activityRows, transport: env.TRANSPORT || "simulated" });
+    return json({ counts, events: { sent: sends, opens: events.open || 0, clicks: events.click || 0, replies: events.reply || 0, bounces: events.bounce || 0, unsubscribes: events.unsubscribe || 0 }, rates, series, activity: activityRows, transport: "live" });
   }
   if (seg[1] === "stats" && seg[2] === "campaigns" && method === "GET") {
     const campaigns = await all(env, `SELECT * FROM campaigns WHERE org_id=? ORDER BY created_at DESC`, orgId);
@@ -690,7 +638,7 @@ async function handleAPI(req, env, url, seg) {
     const campaign = await one(env, `SELECT * FROM campaigns WHERE id=? AND org_id=?`, seg[2], orgId);
     if (seg[3] === "steps") {
       if (!campaign) return fail("Campaign not found", 404);
-      if (method === "GET") return json(await all(env, `SELECT * FROM campaign_steps WHERE org_id=? AND campaign_id=? ORDER BY step_order`, orgId, seg[2]));
+      if (method === "GET") { const steps = await all(env, `SELECT * FROM campaign_steps WHERE org_id=? AND campaign_id=? ORDER BY step_order`, orgId, seg[2]); for (const st of steps) await getV2().hydrateStep(env, st); return json(steps); }
       if (method === "POST") {
         const d = await bodyJSON(req);
         if (!d.subject || !d.body) return fail("Subject and body are required");
@@ -844,6 +792,7 @@ async function handleAPI(req, env, url, seg) {
       const rows = cls
         ? await all(env, `SELECT i.*, m.email AS mailbox_email FROM inbox_messages i LEFT JOIN mailboxes m ON m.id=i.mailbox_id WHERE i.org_id=? AND i.classification=? ORDER BY i.received_at DESC LIMIT 300`, orgId, cls)
         : await all(env, `SELECT i.*, m.email AS mailbox_email FROM inbox_messages i LEFT JOIN mailboxes m ON m.id=i.mailbox_id WHERE i.org_id=? ORDER BY i.received_at DESC LIMIT 300`, orgId);
+      for (const row of rows.slice(0, 100)) await getV2().hydrateInbox(env, row);
       return json(rows);
     }
     if (seg[2] && method === "PATCH") {
@@ -865,6 +814,10 @@ async function handleAPI(req, env, url, seg) {
         await logActivity(env, orgId, "reply_classified", "inbox_message", seg[2], updated.from_email + " → " + d.classification);
         await runAutomations(env, orgId, "reply_classified", { classification: d.classification, contact_id: updated.contact_id, email: updated.from_email, detail: updated.subject });
         await fireWebhooks(env, orgId, "reply_classified", { message_id: seg[2], classification: d.classification, from_email: updated.from_email });
+        if (updated.contact_id && d.classification !== "out_of_office") {
+          await cancelPendingForContact(env, { run }, { orgId, contactId: updated.contact_id, campaignId: updated.campaign_id, reason: d.classification });
+        }
+        await getV2().emit(env, orgId, "inbox_message", { message_id: seg[2], classification: d.classification });
       }
       return json(updated);
     }
@@ -874,11 +827,32 @@ async function handleAPI(req, env, url, seg) {
       const { body: replyBody } = await bodyJSON(req);
       if (!replyBody) return fail("Reply body is required");
       const id = uid();
-      await run(env, `INSERT INTO inbox_messages (id, org_id, mailbox_id, contact_id, campaign_id, from_email, subject, body, classification, is_read, direction, received_at, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-        id, orgId, msg.mailbox_id, msg.contact_id, msg.campaign_id, msg.from_email, "Re: " + (msg.subject || ""), replyBody, "unclassified", 1, "outbound_simulated", nowISO(), nowISO());
+      const mailbox = msg.mailbox_id ? await one(env, `SELECT * FROM mailboxes WHERE id=? AND org_id=?`, msg.mailbox_id, orgId) : null;
+      let status = "recorded_simulated", transport = "simulated";
+      if (mailbox && mailbox.transport !== "simulated") {
+        transport = mailbox.transport;
+        const creds = await getV2().mailboxCreds(env, mailbox);
+        const inst = await all(env, `SELECT key, value_plain FROM instance_settings WHERE key IN ('google_client_id','microsoft_client_id')`);
+        for (const r of inst) creds.client_id = r.value_plain;
+        const result = await sendMessage(env, mailbox, creds, {
+          from: { email: mailbox.email, name: mailbox.display_name || "" }, to: msg.from_email,
+          subject: "Re: " + (msg.subject || ""), text: replyBody,
+          html: "<div>" + esc(replyBody).split("\n").join("<br>") + "</div>",
+          message_id: `<${id}@${domainOf(mailbox.email) || "warmbly"}>`,
+          in_reply_to: msg.message_id || undefined, references: msg.message_id || undefined,
+        });
+        if (!result.ok) return fail(result.error || "Reply could not be sent", 502);
+        status = "sent";
+      }
+      let bodyKey = null, storedBody = replyBody;
+      if (blobBackend(env)) { try { bodyKey = (await putBody(env, orgId, id, replyBody)).key; storedBody = null; } catch {} }
+      await run(env, `INSERT INTO inbox_messages (id, org_id, mailbox_id, contact_id, campaign_id, from_email, subject, body, body_key, classification, is_read, direction, received_at, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+        id, orgId, msg.mailbox_id, msg.contact_id, msg.campaign_id, msg.from_email, "Re: " + (msg.subject || ""), storedBody, bodyKey, "unclassified", 1,
+        status === "sent" ? "outbound" : "outbound_simulated", nowISO(), nowISO());
       await run(env, `UPDATE inbox_messages SET is_read=1 WHERE id=?`, seg[2]);
-      await logActivity(env, orgId, "reply_recorded", "inbox_message", id, "Reply to " + msg.from_email + " (simulated transport)");
-      return json({ id, status: "recorded_simulated", transport: env.TRANSPORT || "simulated" }, 201);
+      await logActivity(env, orgId, "reply_recorded", "inbox_message", id, "Reply to " + msg.from_email + " via " + transport);
+      await getV2().emit(env, orgId, "inbox_message", { message_id: id, direction: "outbound" });
+      return json({ id, status, transport }, 201);
     }
     if (seg[2] && method === "DELETE") { await run(env, `DELETE FROM inbox_messages WHERE id=? AND org_id=?`, seg[2], orgId); return json({ deleted: true }); }
     return fail("Not found", 404);
@@ -931,6 +905,7 @@ async function handleAPI(req, env, url, seg) {
         await logActivity(env, orgId, "deal_stage_changed", "deal", seg[3], updated.title);
         await runAutomations(env, orgId, "deal_stage_changed", { deal_id: seg[3], contact_id: updated.contact_id, detail: updated.title });
         await fireWebhooks(env, orgId, "deal_stage_changed", { deal_id: seg[3], stage_id: d.stage_id, title: updated.title });
+        await getV2().emit(env, orgId, "deal_changed", { deal_id: seg[3], stage_id: d.stage_id, title: updated.title });
       }
       return json(updated);
     }
@@ -998,11 +973,12 @@ async function handleAPI(req, env, url, seg) {
         return fail("Server is not configured: ENCRYPTION_KEY is missing, so credentials cannot be stored", 503);
       }
       if (seg[1] === "webhooks" && d.url && !/^https?:\/\//.test(d.url)) return fail("Webhook URL must start with http:// or https://");
+      if (seg[1] === "mailboxes" && d.credential && (!d.transport || d.transport === "simulated")) d.transport = "smtp_imap";
       if (seg[1] === "campaigns" && d.mailbox_ids) { /* handled after create */ }
       const { row, error, status } = await createResource(env, orgId, cfg, d);
       if (error) return fail(error, status || 400);
       if (seg[1] === "mailboxes" && d.credential) {
-        const encrypted = await encryptCredential(String(d.credential), env);
+        const encrypted = await encryptCredential(typeof d.credential === "object" ? JSON.stringify(d.credential) : String(d.credential), env);
         if (!encrypted) return fail("Server is not configured: ENCRYPTION_KEY is missing", 503);
         await run(env, `UPDATE mailboxes SET credential_encrypted=? WHERE id=?`, encrypted, row.id);
         row.credential_encrypted = encrypted;
@@ -1019,7 +995,7 @@ async function handleAPI(req, env, url, seg) {
       if (!row) return fail("Not found", 404);
       const out = present(row);
       if (seg[1] === "campaigns") {
-        out.steps = await all(env, `SELECT * FROM campaign_steps WHERE org_id=? AND campaign_id=? ORDER BY step_order`, orgId, seg[2]);
+        out.steps = await all(env, `SELECT * FROM campaign_steps WHERE org_id=? AND campaign_id=? ORDER BY step_order`, orgId, seg[2]); for (const st of out.steps) await getV2().hydrateStep(env, st);
         out.mailboxes = (await all(env, `SELECT m.* FROM campaign_mailboxes cm JOIN mailboxes m ON m.id=cm.mailbox_id WHERE cm.org_id=? AND cm.campaign_id=?`, orgId, seg[2])).map(presentMailbox);
       }
       if (seg[1] === "contacts") out.lists = await all(env, `SELECT l.* FROM list_contacts lc JOIN lists l ON l.id=lc.list_id WHERE lc.org_id=? AND lc.contact_id=?`, orgId, seg[2]);
@@ -1027,13 +1003,14 @@ async function handleAPI(req, env, url, seg) {
     }
     if (seg[2] && (method === "PATCH" || method === "PUT")) {
       const d = await bodyJSON(req);
+      if (seg[1] === "mailboxes" && d.credential && (!d.transport || d.transport === "simulated")) d.transport = "smtp_imap";
       if (seg[1] === "mailboxes" && d.credential !== undefined && d.credential !== null && d.credential !== "" && !parseEncryptionKey(env.ENCRYPTION_KEY)) {
         return fail("Server is not configured: ENCRYPTION_KEY is missing, so credentials cannot be stored", 503);
       }
       const { row, error, status } = await updateResource(env, orgId, cfg, seg[2], d);
       if (error) return fail(error, status || 400);
       if (seg[1] === "mailboxes" && d.credential) {
-        const encrypted = await encryptCredential(String(d.credential), env);
+        const encrypted = await encryptCredential(typeof d.credential === "object" ? JSON.stringify(d.credential) : String(d.credential), env);
         await run(env, `UPDATE mailboxes SET credential_encrypted=? WHERE id=?`, encrypted, row.id);
         row.credential_encrypted = encrypted;
       }
@@ -1055,233 +1032,7 @@ async function handleAPI(req, env, url, seg) {
   return fail("Not found", 404);
 }
 
-// ---------- Dashboard UI ----------
-const UI_HTML = '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
-+ '<title>Warmbly — Cold email and warmup</title><style>'
-+ '*{box-sizing:border-box}html,body{margin:0;padding:0;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;background:#faf7f4;color:#1f1b16;word-break:normal;overflow-wrap:break-word}'
-+ 'a{color:#c2410c}button{font:inherit;cursor:pointer}'
-+ '.btn{background:#ea580c;color:#fff;border:0;border-radius:8px;padding:9px 16px;font-weight:600;white-space:nowrap}.btn:hover{background:#c2410c}'
-+ '.btn-ghost{background:#fff;color:#1f1b16;border:1px solid #e7ded4;border-radius:8px;padding:8px 14px;font-weight:600;white-space:nowrap}.btn-ghost:hover{border-color:#ea580c;color:#c2410c}'
-+ '.btn-sm{padding:5px 10px;font-size:13px;border-radius:6px}'
-+ 'input,select,textarea{width:100%;padding:9px 11px;border:1px solid #ddd2c4;border-radius:8px;font:inherit;background:#fff;min-width:0}'
-+ 'label{display:block;font-size:13px;font-weight:600;margin:12px 0 5px;color:#57534e}'
-+ '.login-wrap{min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px;background:linear-gradient(135deg,#fff7ed,#faf7f4 55%,#ffedd5)}'
-+ '.login-card{background:#fff;border:1px solid #f0e2d0;border-radius:16px;padding:36px;max-width:420px;width:100%;box-shadow:0 18px 50px rgba(194,65,12,.12)}'
-+ '.brand{display:flex;align-items:center;gap:10px;font-size:24px;font-weight:800;letter-spacing:-.02em}'
-+ '.flame{width:34px;height:34px;border-radius:10px;background:linear-gradient(145deg,#f97316,#dc2626);color:#fff;display:flex;align-items:center;justify-content:center;font-size:19px;flex:0 0 auto}'
-+ '.layout{display:flex;min-height:100vh}'
-+ '.sidebar{width:232px;flex:0 0 232px;background:#1c1410;color:#f5ede4;padding:20px 14px;display:flex;flex-direction:column;gap:4px}'
-+ '.sidebar .brand{color:#fff;padding:4px 8px 16px;font-size:21px}'
-+ '.nav-item{display:flex;align-items:center;gap:10px;padding:10px 12px;border-radius:9px;color:#e7dccf;text-decoration:none;font-weight:550;white-space:nowrap}'
-+ '.nav-item:hover{background:#2c2018;color:#fff}.nav-item.active{background:#ea580c;color:#fff}'
-+ '.side-foot{margin-top:auto;font-size:12.5px;color:#c9b8a6;padding:10px 8px;line-height:1.5}'
-+ '.badge{display:inline-block;padding:3px 9px;border-radius:999px;font-size:12px;font-weight:700;background:#ffedd5;color:#9a3412;white-space:nowrap}'
-+ '.badge-green{background:#dcfce7;color:#166534}.badge-gray{background:#f5f0ea;color:#57534e}.badge-red{background:#fee2e2;color:#991b1b}.badge-blue{background:#dbeafe;color:#1e40af}'
-+ '.main{flex:1;min-width:0;padding:28px 32px 60px;max-width:1280px}'
-+ '.page-head{display:flex;align-items:flex-start;justify-content:space-between;gap:16px;flex-wrap:wrap;margin-bottom:20px}'
-+ 'h1{font-size:27px;margin:0 0 5px;letter-spacing:-.02em}h2{font-size:18px;margin:0 0 12px}.sub{color:#78716c;margin:0}'
-+ '.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:14px;margin-bottom:18px}'
-+ '.card{background:#fff;border:1px solid #eee3d6;border-radius:14px;padding:18px;min-width:0}'
-+ '.stat-label{font-size:12.5px;font-weight:700;text-transform:uppercase;letter-spacing:.06em;color:#a08b76}'
-+ '.stat-value{font-size:30px;font-weight:800;margin:6px 0 2px;letter-spacing:-.02em}.stat-note{color:#78716c;font-size:13px}'
-+ '.table-wrap{overflow-x:auto;background:#fff;border:1px solid #eee3d6;border-radius:14px}'
-+ 'table{border-collapse:collapse;width:100%;min-width:640px}th,td{text-align:left;padding:12px 14px;border-bottom:1px solid #f4ece2;font-size:14px;vertical-align:top}'
-+ 'th{font-size:12px;text-transform:uppercase;letter-spacing:.05em;color:#a08b76;background:#fdfaf6;white-space:nowrap}'
-+ 'tr:last-child td{border-bottom:0}.muted{color:#78716c;font-size:13px}.strong{font-weight:650}'
-+ '.chart{display:flex;align-items:flex-end;gap:6px;height:150px;padding-top:10px}'
-+ '.bar-col{flex:1;display:flex;flex-direction:column;align-items:center;gap:6px;min-width:0}'
-+ '.bar{width:100%;max-width:34px;background:linear-gradient(180deg,#fb923c,#ea580c);border-radius:5px 5px 0 0;min-height:3px}'
-+ '.bar-label{font-size:10.5px;color:#a08b76;white-space:nowrap}'
-+ '.modal-bg{position:fixed;inset:0;background:rgba(28,20,16,.55);display:flex;align-items:flex-start;justify-content:center;padding:36px 16px;z-index:50;overflow-y:auto}'
-+ '.modal{background:#fff;border-radius:16px;padding:26px;max-width:560px;width:100%}'
-+ '.row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}.spacer{flex:1}'
-+ '.notice{background:#fff7ed;border:1px solid #fed7aa;color:#7c2d12;border-radius:12px;padding:13px 16px;margin-bottom:18px;font-size:14px;line-height:1.55}'
-+ '.error{background:#fef2f2;border:1px solid #fecaca;color:#991b1b;border-radius:10px;padding:11px 14px;margin:12px 0;font-size:14px}'
-+ '.kanban{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:14px}'
-+ '.stage{background:#f7f1ea;border:1px solid #eee3d6;border-radius:14px;padding:14px;min-width:0}'
-+ '.deal{background:#fff;border:1px solid #eee3d6;border-radius:10px;padding:12px;margin-bottom:10px}'
-+ '.health{height:8px;background:#f0e6da;border-radius:99px;overflow:hidden;min-width:80px}.health>div{height:100%;background:#22c55e}'
-+ '@media(max-width:820px){.layout{flex-direction:column}.sidebar{width:100%;flex:none;flex-direction:row;flex-wrap:wrap;align-items:center}.sidebar .brand{padding:4px 8px}.side-foot{display:none}.main{padding:20px 16px 48px}}'
-+ '</style></head><body><div id="app"></div><div id="modal-root"></div>'
-+ '<script>'
-+ 'var token=localStorage.getItem("warmbly_token")||"";var me=null;var section="dashboard";'
-+ 'function esc(s){return String(s==null?"":s).replace(/[&<>"\']/g,function(c){return {"&":"&amp;","<":"&lt;",">":"&gt;",\'"\':"&quot;","\'":"&#39;"}[c]})}'
-+ 'function api(path,opts){opts=opts||{};var h={"Content-Type":"application/json"};if(token)h.Authorization="Bearer "+token;'
-+ 'return fetch(path,{method:opts.method||"GET",headers:h,body:opts.body?JSON.stringify(opts.body):undefined}).then(function(r){return r.json().then(function(j){if(!r.ok||!j.ok)throw new Error(j.error||("Request failed ("+r.status+")"));return j.data})})}'
-+ 'function badge(text,kind){return \'<span class="badge \'+(kind||"")+\'">\'+esc(text)+"</span>"}'
-+ 'function statusBadge(s){if(s==="active"||s==="connected"||s==="interested"||s==="won")return badge(s,"badge-green");if(s==="quarantined"||s==="bounce"||s==="bounced")return badge(s,"badge-red");if(s==="paused"||s==="not_interested"||s==="out_of_office")return badge(s,"badge-gray");return badge(s,"badge-blue")}'
-+ 'function money(c){return "$"+((c||0)/100).toLocaleString(undefined,{maximumFractionDigits:0})}'
-+ 'function fmtDate(s){if(!s)return "—";var d=new Date(s);return isNaN(d)?esc(s):d.toLocaleDateString(undefined,{month:"short",day:"numeric"})+" "+d.toLocaleTimeString(undefined,{hour:"numeric",minute:"2-digit"})}'
-+ 'var NAV=[["dashboard","Dashboard"],["campaigns","Campaigns"],["contacts","Contacts"],["mailboxes","Mailboxes"],["warmup","Warmup"],["inbox","Inbox"],["crm","CRM"],["automations","Automations"],["deliverability","Deliverability"],["settings","Settings"]];'
-+ 'function shell(content){var nav=NAV.map(function(n){return \'<a href="#" class="nav-item\'+(section===n[0]?" active":"")+\'" onclick="go(\\\'\'+n[0]+\'\\\');return false">\'+n[1]+"</a>"}).join("");'
-+ 'document.getElementById("app").innerHTML=\'<div class="layout"><aside class="sidebar"><div class="brand"><span class="flame">&#128293;</span>Warmbly</div>\'+nav'
-+ '+\'<div class="side-foot">\'+badge("Simulated transport")+\'<div style="margin-top:8px">Sends are recorded, not delivered. Connect a mailbox provider to enable live sending.</div>\''
-+ '+\'<div style="margin-top:12px">\'+esc(me?(me.email||""):"")+\'<br><a href="#" style="color:#fdba74" onclick="logout();return false">Sign out</a></div></div></aside>\''
-+ '+\'<main class="main">\'+content+"</main></div>"}'
-+ 'function go(s){section=s;render()}'
-+ 'function logout(){token="";me=null;localStorage.removeItem("warmbly_token");render()}'
-+ 'function head(title,sub,actions){return \'<div class="page-head"><div><h1>\'+esc(title)+\'</h1><p class="sub">\'+esc(sub)+"</p></div><div class=\\"row\\">"+(actions||"")+"</div></div>"}'
-+ 'function loading(title){shell(head(title,"Loading your workspace…"))}'
-+ 'function failView(title,e){shell(head(title,"Something needs attention")+\'<div class="error">\'+esc(e.message||e)+"</div>")}'
-+ 'function openForm(title,fields,onSubmit){var root=document.getElementById("modal-root");'
-+ 'var html=\'<div class="modal-bg"><div class="modal"><h2>\'+esc(title)+"</h2><div id=\\"form-error\\"></div>";'
-+ 'fields.forEach(function(f){html+="<label>"+esc(f.label)+"</label>";'
-+ 'if(f.type==="select"){html+=\'<select id="f-\'+f.name+\'">\'+f.options.map(function(o){return \'<option value="\'+esc(o[0])+\'">\'+esc(o[1])+"</option>"}).join("")+"</select>"}'
-+ 'else if(f.type==="textarea"){html+=\'<textarea id="f-\'+f.name+\'" rows="5" placeholder="\'+esc(f.placeholder||"")+\'"></textarea>\'}'
-+ 'else{html+=\'<input id="f-\'+f.name+\'" type="\'+(f.type||"text")+\'" placeholder="\'+esc(f.placeholder||"")+\'" value="\'+esc(f.value||"")+\'">\'}});'
-+ 'html+=\'<div class="row" style="margin-top:20px"><button class="btn" id="form-submit">Save</button><button class="btn-ghost" onclick="closeForm()">Cancel</button></div></div></div>\';'
-+ 'root.innerHTML=html;document.getElementById("form-submit").onclick=function(){var data={};'
-+ 'fields.forEach(function(f){var v=document.getElementById("f-"+f.name).value.trim();if(f.type==="number"&&v!=="")v=Number(v);data[f.name]=v});'
-+ 'Promise.resolve(onSubmit(data)).then(function(){closeForm();render()}).catch(function(e){document.getElementById("form-error").innerHTML=\'<div class="error">\'+esc(e.message||e)+"</div>"})}}'
-+ 'function closeForm(){document.getElementById("modal-root").innerHTML=""}'
-+ 'function table(headers,rows){if(!rows.length)return \'<div class="card"><p class="muted">Nothing here yet.</p></div>\';'
-+ 'return \'<div class="table-wrap"><table><thead><tr>\'+headers.map(function(h){return "<th>"+esc(h)+"</th>"}).join("")+"</tr></thead><tbody>"+rows.join("")+"</tbody></table></div>"}'
-+ 'function renderLogin(error){document.getElementById("app").innerHTML=\'<div class="login-wrap"><div class="login-card">\''
-+ '+\'<div class="brand"><span class="flame">&#128293;</span>Warmbly</div>\''
-+ '+\'<p class="sub" style="margin:12px 0 6px">Cold email campaigns and mailbox warmup, in one workspace.</p>\''
-+ '+(error?\'<div class="error">\'+esc(error)+"</div>":"")'
-+ '+\'<label>Email</label><input id="login-email" type="email" autocomplete="email" placeholder="you@company.com">\''
-+ '+\'<label>Password</label><input id="login-password" type="password" autocomplete="current-password" placeholder="Your password">\''
-+ '+\'<button class="btn" style="width:100%;margin-top:20px" onclick="doLogin()">Sign in</button>\''
-+ '+\'<p class="muted" style="margin-top:16px">Simulated transport is on: campaigns and warmup are recorded end to end, and connecting a mailbox provider enables live sending.</p>\''
-+ '+"</div></div>"}'
-+ 'function doLogin(){var email=document.getElementById("login-email").value.trim();var password=document.getElementById("login-password").value;'
-+ 'api("/api/auth/login",{method:"POST",body:{email:email,password:password}}).then(function(d){token=d.token;me=d.user;localStorage.setItem("warmbly_token",token);section="dashboard";render()}).catch(function(e){renderLogin(e.message)})}'
-+ 'function statCard(label,value,note){return \'<div class="card"><div class="stat-label">\'+esc(label)+\'</div><div class="stat-value">\'+esc(value)+\'</div><div class="stat-note">\'+esc(note)+"</div></div>"}'
-+ 'function viewDashboard(){loading("Dashboard");api("/api/stats/overview").then(function(d){'
-+ 'var max=Math.max.apply(null,d.series.map(function(s){return s.sent}).concat([1]));'
-+ 'var chart=d.series.map(function(s){var h=Math.round(s.sent/max*110)+3;return \'<div class="bar-col"><div class="muted">\'+s.sent+\'</div><div class="bar" style="height:\'+h+\'px"></div><div class="bar-label">\'+s.date.slice(5)+"</div></div>"}).join("");'
-+ 'var activity=d.activity.map(function(a){return "<tr><td>"+esc(a.action.replace(/_/g," "))+"</td><td>"+esc(a.detail||"")+"</td><td class=\\"muted\\">"+fmtDate(a.created_at)+"</td></tr>"}).join("");'
-+ 'shell(head("Dashboard","Your outreach at a glance — campaigns, warmup and replies.")'
-+ '+\'<div class="notice"><strong>Simulated transport.</strong> Campaign and warmup sends are scheduled and recorded exactly as they would be live. Connect a Gmail, Microsoft or SMTP mailbox provider to enable live sending.</div>\''
-+ '+\'<div class="grid">\'+statCard("Sent",d.events.sent,"All campaigns")+statCard("Open rate",d.rates.open_rate+"%",d.events.opens+" opens")'
-+ '+statCard("Reply rate",d.rates.reply_rate+"%",d.events.replies+" replies")+statCard("Bounce rate",d.rates.bounce_rate+"%",d.events.bounces+" bounces")'
-+ '+statCard("Active campaigns",d.counts.active_campaigns,d.counts.campaigns+" total")+statCard("Unread replies",d.counts.unread_inbox,"In your inbox")'
-+ '+statCard("Mailboxes",d.counts.mailboxes,"Sending accounts")+statCard("Warmup today",d.counts.warmup_tasks_today,"Tasks scheduled")+"</div>"'
-+ '+\'<div class="card" style="margin-bottom:18px"><h2>Sends — last 14 days</h2><div class="chart">\'+chart+"</div></div>"'
-+ '+\'<h2>Recent activity</h2>\'+table(["Event","Detail","When"],activity?[activity]:[]))'
-+ '}).catch(function(e){failView("Dashboard",e)})}'
-+ 'function viewCampaigns(){loading("Campaigns");Promise.all([api("/api/campaigns"),api("/api/lists"),api("/api/mailboxes")]).then(function(r){'
-+ 'var campaigns=r[0],lists=r[1],mailboxes=r[2];window._lists=lists;window._mailboxes=mailboxes;'
-+ 'var rows=campaigns.map(function(c){return "<tr><td><span class=\\"strong\\">"+esc(c.name)+"</span><div class=\\"muted\\">"+c.step_count+" steps</div></td><td>"+statusBadge(c.status)+"</td><td>"+c.sent_count+" sent<div class=\\"muted\\">"+c.scheduled_count+" scheduled</div></td><td>"+c.daily_cap+"/day<div class=\\"muted\\">"+c.spacing_minutes+" min spacing</div></td><td><div class=\\"row\\">"'
-+ '+(c.status!=="active"?\'<button class="btn btn-sm" onclick="launchCampaign(\\\'\'+c.id+\'\\\')">Launch</button>\':\'<button class="btn-ghost btn-sm" onclick="pauseCampaign(\\\'\'+c.id+\'\\\')">Pause</button>\')'
-+ '+\'<button class="btn-ghost btn-sm" onclick="addStep(\\\'\'+c.id+\'\\\')">Add step</button>\''
-+ '+\'<button class="btn-ghost btn-sm" onclick="assignMailbox(\\\'\'+c.id+\'\\\')">Assign mailbox</button></div></td></tr>\'});'
-+ 'shell(head("Campaigns","Multi-step sequences with per-mailbox caps and spacing.",\'<button class="btn" onclick="newCampaign()">New campaign</button>\')+table(["Campaign","Status","Volume","Pacing","Actions"],rows))'
-+ '}).catch(function(e){failView("Campaigns",e)})}'
-+ 'function newCampaign(){openForm("New campaign",[{name:"name",label:"Campaign name",placeholder:"Agency Growth Outreach"},'
-+ '{name:"list_id",label:"Contact list",type:"select",options:window._lists.map(function(l){return [l.id,l.name+" ("+(l.contact_count||0)+" contacts)"]})},'
-+ '{name:"daily_cap",label:"Daily cap per mailbox",type:"number",value:"50"},{name:"spacing_minutes",label:"Spacing between sends (minutes)",type:"number",value:"10"},'
-+ '{name:"subject",label:"Step 1 subject",placeholder:"Quick idea for {{company}}"},'
-+ '{name:"body",label:"Step 1 body",type:"textarea",placeholder:"Hi {{first_name}}, …"}],function(d){'
-+ 'return api("/api/campaigns",{method:"POST",body:{name:d.name,list_id:d.list_id,daily_cap:d.daily_cap,spacing_minutes:d.spacing_minutes,mailbox_ids:window._mailboxes.slice(0,2).map(function(m){return m.id})}})'
-+ '.then(function(c){if(d.subject&&d.body)return api("/api/campaigns/"+c.id+"/steps",{method:"POST",body:{subject:d.subject,body:d.body}})})})}'
-+ 'function addStep(id){openForm("Add sequence step",[{name:"subject",label:"Subject"},{name:"body",label:"Body",type:"textarea"},{name:"delay_days",label:"Wait before this step (days)",type:"number",value:"3"}],'
-+ 'function(d){return api("/api/campaigns/"+id+"/steps",{method:"POST",body:d})})}'
-+ 'function assignMailbox(id){openForm("Assign mailbox",[{name:"mailbox_id",label:"Mailbox",type:"select",options:window._mailboxes.map(function(m){return [m.id,m.email]})}],'
-+ 'function(d){return api("/api/campaigns/"+id+"/mailboxes",{method:"POST",body:d})})}'
-+ 'function launchCampaign(id){api("/api/campaigns/"+id+"/launch",{method:"POST",body:{}}).then(function(r){alert("Campaign launched — "+r.scheduled+" sends scheduled.");render()}).catch(function(e){alert(e.message)})}'
-+ 'function pauseCampaign(id){api("/api/campaigns/"+id+"/pause",{method:"POST",body:{}}).then(render).catch(function(e){alert(e.message)})}'
-+ 'function viewContacts(){loading("Contacts");Promise.all([api("/api/contacts?limit=300"),api("/api/lists"),api("/api/suppressions")]).then(function(r){'
-+ 'var contacts=r[0],lists=r[1],suppressions=r[2];window._lists=lists;'
-+ 'var rows=contacts.map(function(c){return "<tr><td><span class=\\"strong\\">"+esc(((c.first_name||"")+" "+(c.last_name||"")).trim()||c.email)+"</span><div class=\\"muted\\">"+esc(c.email)+"</div></td><td>"+esc(c.company||"—")+"<div class=\\"muted\\">"+esc(c.title||"")+"</div></td><td>"+statusBadge(c.status)+"</td></tr>"});'
-+ 'var listRows=lists.map(function(l){return "<tr><td><span class=\\"strong\\">"+esc(l.name)+"</span><div class=\\"muted\\">"+esc(l.description||"")+"</div></td><td>"+(l.contact_count||0)+" contacts</td></tr>"});'
-+ 'var supRows=suppressions.map(function(s){return "<tr><td>"+esc(s.email)+"</td><td>"+badge(s.reason,"badge-gray")+"</td><td class=\\"muted\\">"+fmtDate(s.created_at)+"</td></tr>"});'
-+ 'shell(head("Contacts","Everyone you reach out to, organized into lists.",\'<button class="btn" onclick="newContact()">Add contact</button><button class="btn-ghost" onclick="newList()">New list</button><button class="btn-ghost" onclick="newSuppression()">Suppress email</button>\')'
-+ '+table(["Contact","Company","Status"],rows)+\'<h2 style="margin-top:26px">Lists</h2>\'+table(["List","Size"],listRows)'
-+ '+\'<h2 style="margin-top:26px">Suppressions</h2><p class="sub" style="margin-bottom:12px">Suppressed addresses are never enrolled in a campaign.</p>\'+table(["Email","Reason","Added"],supRows))'
-+ '}).catch(function(e){failView("Contacts",e)})}'
-+ 'function newContact(){openForm("Add contact",[{name:"email",label:"Email",type:"email"},{name:"first_name",label:"First name"},{name:"last_name",label:"Last name"},{name:"company",label:"Company"},{name:"title",label:"Title"},'
-+ '{name:"list_id",label:"Add to list",type:"select",options:[["","No list"]].concat(window._lists.map(function(l){return [l.id,l.name]}))}],'
-+ 'function(d){if(!d.list_id)delete d.list_id;return api("/api/contacts",{method:"POST",body:d})})}'
-+ 'function newList(){openForm("New list",[{name:"name",label:"List name"},{name:"description",label:"Description"}],function(d){return api("/api/lists",{method:"POST",body:d})})}'
-+ 'function newSuppression(){openForm("Suppress an email",[{name:"email",label:"Email",type:"email"},{name:"reason",label:"Reason",type:"select",options:[["manual","Manual"],["unsubscribe","Unsubscribe"],["bounce","Bounce"],["complaint","Complaint"]]}],function(d){return api("/api/suppressions",{method:"POST",body:d})})}'
-+ 'function viewMailboxes(){loading("Mailboxes");api("/api/mailboxes").then(function(mailboxes){'
-+ 'var rows=mailboxes.map(function(m){return "<tr><td><span class=\\"strong\\">"+esc(m.email)+"</span><div class=\\"muted\\">"+esc(m.display_name||"")+"</div></td><td>"+badge(m.provider,"badge-blue")+"</td><td>"+statusBadge(m.status)+"</td>"'
-+ '+"<td>"+m.daily_cap+"/day<div class=\\"muted\\">"+m.spacing_minutes+" min spacing</div></td>"'
-+ '+"<td><div class=\\"health\\"><div style=\\"width:"+m.health_score+"%\\"></div></div><div class=\\"muted\\">Health "+m.health_score+"</div></td>"'
-+ '+"<td>"+(m.warmup_enabled?badge("Warmup on","badge-green"):badge("Warmup off","badge-gray"))+"<div class=\\"muted\\">"+(m.has_credentials?"Credentials stored":"No credentials stored")+"</div></td></tr>"});'
-+ 'shell(head("Mailboxes","The sending accounts behind your campaigns and warmup.",\'<button class="btn" onclick="newMailbox()">Connect mailbox</button>\')'
-+ '+\'<div class="notice">Mailboxes run on <strong>simulated transport</strong> until a provider connection is completed. Credentials you enter are encrypted at rest and never shown again.</div>\''
-+ '+table(["Mailbox","Provider","Status","Pacing","Health","Warmup"],rows))'
-+ '}).catch(function(e){failView("Mailboxes",e)})}'
-+ 'function newMailbox(){openForm("Connect mailbox",[{name:"email",label:"Email address",type:"email"},{name:"display_name",label:"Display name"},'
-+ '{name:"provider",label:"Provider",type:"select",options:[["gmail","Gmail / Google Workspace"],["microsoft","Microsoft 365 / Outlook"],["smtp","SMTP / IMAP"]]},{name:"daily_cap",label:"Daily cap",type:"number",value:"50"},'
-+ '{name:"spacing_minutes",label:"Spacing (minutes)",type:"number",value:"10"},{name:"credential",label:"App password or API credential (optional, encrypted)",type:"password"}],'
-+ 'function(d){d.warmup_enabled=true;if(!d.credential)delete d.credential;return api("/api/mailboxes",{method:"POST",body:d})})}'
-+ 'function viewWarmup(){loading("Warmup");Promise.all([api("/api/warmup/stats"),api("/api/warmup/pools"),api("/api/mailboxes")]).then(function(r){'
-+ 'var stats=r[0],pools=r[1];window._pools=pools;window._mailboxes=r[2];'
-+ 'var rows=stats.participants.map(function(p){return "<tr><td><span class=\\"strong\\">"+esc(p.mailbox_email)+"</span></td><td>"+statusBadge(p.status)+"</td><td>"+p.ramp_today+" / day<div class=\\"muted\\">Ramp "+p.ramp_start+" +"+p.ramp_increment+"/day, ceiling "+p.ramp_ceiling+"</div></td><td>Health "+p.health_score+"</td></tr>"});'
-+ 'var poolRows=pools.map(function(p){return "<tr><td><span class=\\"strong\\">"+esc(p.name)+"</span><div class=\\"muted\\">"+esc(p.description||"")+"</div></td><td>"+badge(p.pool_type,"badge-blue")+"</td><td>"+(p.participant_count||0)+" mailboxes</td></tr>"});'
-+ 'shell(head("Warmup","Steady, natural correspondence that builds and protects sender reputation.",\'<button class="btn" onclick="runWarmup()">Run today\\\'s warmup</button><button class="btn-ghost" onclick="newPool()">New pool</button><button class="btn-ghost" onclick="addParticipant()">Add mailbox to pool</button>\')'
-+ '+\'<div class="grid">\'+statCard("Tasks today",stats.tasks_today,"Across all pools")+statCard("Participants",stats.participants.length,"Mailboxes warming")+statCard("Pools",pools.length,"Warmup pools")+"</div>"'
-+ '+table(["Mailbox","Status","Today\\\'s volume","Health"],rows)+\'<h2 style="margin-top:26px">Pools</h2>\'+table(["Pool","Type","Members"],poolRows))'
-+ '}).catch(function(e){failView("Warmup",e)})}'
-+ 'function runWarmup(){api("/api/warmup/run",{method:"POST",body:{}}).then(function(r){alert(r.created+" warmup tasks scheduled for today.");render()}).catch(function(e){alert(e.message)})}'
-+ 'function newPool(){openForm("New warmup pool",[{name:"name",label:"Pool name"},{name:"pool_type",label:"Pool type",type:"select",options:[["regular","Regular"],["premium","Premium"]]},{name:"description",label:"Description"}],function(d){return api("/api/warmup/pools",{method:"POST",body:d})})}'
-+ 'function addParticipant(){openForm("Add mailbox to pool",[{name:"pool_id",label:"Pool",type:"select",options:window._pools.map(function(p){return [p.id,p.name]})},{name:"mailbox_id",label:"Mailbox",type:"select",options:window._mailboxes.map(function(m){return [m.id,m.email]})}],function(d){return api("/api/warmup/participants",{method:"POST",body:d})})}'
-+ 'function viewInbox(){loading("Inbox");api("/api/inbox").then(function(messages){'
-+ 'var rows=messages.map(function(m){var cls=["interested","not_interested","out_of_office","bounce","unclassified"].map(function(c){return \'<option value="\'+c+\'"\'+(m.classification===c?" selected":"")+">"+c.replace(/_/g," ")+"</option>"}).join("");'
-+ 'return "<tr><td><span class=\\"strong\\">"+esc(m.from_name||m.from_email)+"</span><div class=\\"muted\\">"+esc(m.from_email)+"</div>"+(m.is_read?"":\' \'+badge("Unread"))+"</td>"'
-+ '+"<td><span class=\\"strong\\">"+esc(m.subject||"")+"</span><div class=\\"muted\\">"+esc((m.body||"").slice(0,140))+"</div></td>"'
-+ '+"<td>"+statusBadge(m.classification)+\'<div style="margin-top:6px"><select onchange="classify(\\\'\'+m.id+\'\\\',this.value)">\'+cls+"</select></div></td>"'
-+ '+"<td class=\\"muted\\">"+fmtDate(m.received_at)+\'<div style="margin-top:6px"><button class="btn-ghost btn-sm" onclick="replyTo(\\\'\'+m.id+\'\\\')">Reply</button></div></td></tr>\'});'
-+ 'shell(head("Inbox","Every reply across your mailboxes, classified and ready to action.")+table(["From","Message","Classification","Received"],rows))'
-+ '}).catch(function(e){failView("Inbox",e)})}'
-+ 'function classify(id,value){api("/api/inbox/"+id,{method:"PATCH",body:{classification:value,is_read:true}}).then(render).catch(function(e){alert(e.message)})}'
-+ 'function replyTo(id){openForm("Reply",[{name:"body",label:"Your reply",type:"textarea"}],function(d){return api("/api/inbox/"+id+"/reply",{method:"POST",body:d})})}'
-+ 'function viewCRM(){loading("CRM");Promise.all([api("/api/crm/pipelines"),api("/api/crm/deals"),api("/api/crm/tasks")]).then(function(r){'
-+ 'var pipelines=r[0],deals=r[1],tasks=r[2];var pipe=pipelines[0];window._pipe=pipe;'
-+ 'var board="";if(pipe){board=\'<div class="kanban">\'+pipe.stages.map(function(s){var inStage=deals.filter(function(d){return d.stage_id===s.id});'
-+ 'return \'<div class="stage"><h2>\'+esc(s.name)+\' <span class="muted">(\'+inStage.length+")</span></h2>"+inStage.map(function(d){'
-+ 'return \'<div class="deal"><div class="strong">\'+esc(d.title)+\'</div><div class="muted">\'+esc(d.company||"")+\'</div><div style="margin-top:6px">\'+money(d.value_cents)+\'</div></div>\'}).join("")+"</div>"}).join("")+"</div>"}'
-+ 'var taskRows=tasks.map(function(t){return "<tr><td><span class=\\"strong\\">"+esc(t.title)+"</span></td><td>"+badge(t.priority,t.priority==="high"?"":"badge-gray")+"</td><td>"+statusBadge(t.status)+"</td><td class=\\"muted\\">"+fmtDate(t.due_at)+\'</td><td>\'+(t.status==="open"?\'<button class="btn-ghost btn-sm" onclick="completeTask(\\\'\'+t.id+\'\\\')">Complete</button>\':"")+"</td></tr>"});'
-+ 'shell(head("CRM","Replies become pipeline: deals, stages and follow-up tasks.",\'<button class="btn" onclick="newDeal()">New deal</button><button class="btn-ghost" onclick="newTask()">New task</button>\')'
-+ '+board+\'<h2 style="margin-top:26px">Tasks</h2>\'+table(["Task","Priority","Status","Due",""],taskRows))'
-+ '}).catch(function(e){failView("CRM",e)})}'
-+ 'function newDeal(){var stages=window._pipe?window._pipe.stages:[];openForm("New deal",[{name:"title",label:"Deal title"},{name:"company",label:"Company"},{name:"value",label:"Value ($)",type:"number"},'
-+ '{name:"stage_id",label:"Stage",type:"select",options:stages.map(function(s){return [s.id,s.name]})}],'
-+ 'function(d){d.pipeline_id=window._pipe?window._pipe.id:null;d.value_cents=Math.round(Number(d.value||0)*100);delete d.value;return api("/api/crm/deals",{method:"POST",body:d})})}'
-+ 'function newTask(){openForm("New task",[{name:"title",label:"Task"},{name:"priority",label:"Priority",type:"select",options:[["normal","Normal"],["high","High"],["low","Low"]]}],function(d){return api("/api/crm/tasks",{method:"POST",body:d})})}'
-+ 'function completeTask(id){api("/api/crm/tasks/"+id,{method:"PATCH",body:{status:"done"}}).then(render).catch(function(e){alert(e.message)})}'
-+ 'function viewAutomations(){loading("Automations");api("/api/automations").then(function(autos){'
-+ 'var rows=autos.map(function(a){return "<tr><td><span class=\\"strong\\">"+esc(a.name)+"</span></td><td>When "+esc(a.trigger_type.replace(/_/g," "))+(a.trigger_classification?" ("+esc(a.trigger_classification.replace(/_/g," "))+")":"")+"</td><td>"+esc(a.action_type.replace(/_/g," "))+"</td><td>"+(a.enabled?badge("On","badge-green"):badge("Off","badge-gray"))+"</td><td>"+a.run_count+" runs</td></tr>"});'
-+ 'shell(head("Automations","Reply playbooks that run themselves.",\'<button class="btn" onclick="newAutomation()">New automation</button>\')+table(["Automation","Trigger","Action","State","Runs"],rows))'
-+ '}).catch(function(e){failView("Automations",e)})}'
-+ 'function newAutomation(){openForm("New automation",[{name:"name",label:"Name"},'
-+ '{name:"trigger_type",label:"Trigger",type:"select",options:[["reply_classified","Reply classified"],["bounce","Bounce"],["unsubscribe","Unsubscribe"],["deal_stage_changed","Deal stage changed"]]},'
-+ '{name:"trigger_classification",label:"Classification (for reply trigger)",type:"select",options:[["","Any"],["interested","Interested"],["not_interested","Not interested"],["out_of_office","Out of office"]]},'
-+ '{name:"action_type",label:"Action",type:"select",options:[["create_task","Create follow-up task"],["add_suppression","Suppress the address"],["webhook","Send webhook"]]}],'
-+ 'function(d){if(!d.trigger_classification)delete d.trigger_classification;d.action_config={title:"Follow up from automation",due_in_hours:24};return api("/api/automations",{method:"POST",body:d})})}'
-+ 'function viewDeliverability(){loading("Deliverability");Promise.all([api("/api/stats/overview"),api("/api/mailboxes"),api("/api/suppressions")]).then(function(r){'
-+ 'var d=r[0],mailboxes=r[1],suppressions=r[2];'
-+ 'var rows=mailboxes.map(function(m){return "<tr><td><span class=\\"strong\\">"+esc(m.email)+"</span></td><td>"+statusBadge(m.status)+"</td><td>Health "+m.health_score+"</td><td>"+m.spam_reports+" spam reports</td><td>"+m.bounces+" bounces</td><td>"+m.sends_total+" sends</td></tr>"});'
-+ 'shell(head("Deliverability","Bounces, complaints, suppression and mailbox health.")'
-+ '+\'<div class="grid">\'+statCard("Bounce rate",d.rates.bounce_rate+"%",d.events.bounces+" bounces")+statCard("Open rate",d.rates.open_rate+"%",d.events.opens+" opens")'
-+ '+statCard("Reply rate",d.rates.reply_rate+"%",d.events.replies+" replies")+statCard("Suppressed",suppressions.length,"Addresses protected")+"</div>"'
-+ '+\'<div class="notice">A mailbox is quarantined automatically at 3 spam reports or a bounce rate above 5%, and its warmup pauses until you review it.</div>\''
-+ '+table(["Mailbox","Status","Health","Spam","Bounces","Volume"],rows))'
-+ '}).catch(function(e){failView("Deliverability",e)})}'
-+ 'function viewSettings(){loading("Settings");Promise.all([api("/api/system"),api("/api/api-keys"),api("/api/webhooks")]).then(function(r){'
-+ 'var sys=r[0],keys=r[1],hooks=r[2];'
-+ 'var keyRows=keys.map(function(k){return "<tr><td><span class=\\"strong\\">"+esc(k.name)+"</span></td><td>"+esc(k.key_prefix)+"…</td><td class=\\"muted\\">"+fmtDate(k.created_at)+"</td></tr>"});'
-+ 'var hookRows=hooks.map(function(h){return "<tr><td><span class=\\"strong\\">"+esc(h.name)+"</span><div class=\\"muted\\">"+esc(h.url)+"</div></td><td>"+badge(h.event_type,"badge-blue")+"</td><td>"+(h.enabled?badge("On","badge-green"):badge("Off","badge-gray"))+\'</td><td><button class="btn-ghost btn-sm" onclick="testHook(\\\'\'+h.id+\'\\\')">Send test</button></td></tr>\'});'
-+ 'shell(head("Settings","Workspace, API access and webhooks.")'
-+ '+\'<div class="card" style="margin-bottom:18px"><h2>Workspace</h2><p class="sub">\'+esc(me?(me.org_name||""):"")+" · "+esc(me?(me.email||""):"")+\'</p><p style="margin:12px 0 0">\'+badge("Simulated transport")+\' <span class="muted">\'+esc(sys.transport_note)+"</span></p></div>"'
-+ '+\'<div class="row" style="margin-bottom:12px"><h2 style="margin:0">API keys</h2><span class="spacer"></span><button class="btn" onclick="newKey()">Create API key</button></div>\'+table(["Name","Key","Created"],keyRows)'
-+ '+\'<div class="row" style="margin:26px 0 12px"><h2 style="margin:0">Webhooks</h2><span class="spacer"></span><button class="btn-ghost" onclick="newHook()">Add webhook</button></div>\'+table(["Webhook","Event","State",""],hookRows))'
-+ '}).catch(function(e){failView("Settings",e)})}'
-+ 'function newKey(){openForm("Create API key",[{name:"name",label:"Key name",placeholder:"Production integration"}],function(d){'
-+ 'return api("/api/api-keys",{method:"POST",body:d}).then(function(k){alert("Your API key (shown once):\\n\\n"+k.key)})})}'
-+ 'function newHook(){openForm("Add webhook",[{name:"name",label:"Name"},{name:"url",label:"Endpoint URL",placeholder:"https://example.com/hooks/warmbly"},'
-+ '{name:"event_type",label:"Event",type:"select",options:[["reply_classified","Reply classified"],["deal_stage_changed","Deal stage changed"],["*","All events"]]}],'
-+ 'function(d){return api("/api/webhooks",{method:"POST",body:d})})}'
-+ 'function testHook(id){api("/api/webhooks/"+id+"/test",{method:"POST",body:{}}).then(function(r){alert("Test delivery: "+r.delivery.status+(r.delivery.status_code?" (HTTP "+r.delivery.status_code+")":""))}).catch(function(e){alert(e.message)})}'
-+ 'function render(){if(!token){renderLogin();return}'
-+ 'var views={dashboard:viewDashboard,campaigns:viewCampaigns,contacts:viewContacts,mailboxes:viewMailboxes,warmup:viewWarmup,inbox:viewInbox,crm:viewCRM,automations:viewAutomations,deliverability:viewDeliverability,settings:viewSettings};'
-+ '(views[section]||viewDashboard)()}'
-+ 'if(token){api("/api/auth/me").then(function(u){me=u;render()}).catch(function(){token="";localStorage.removeItem("warmbly_token");renderLogin()})}else{renderLogin()}'
-+ '</script></body></html>';
+// Dashboard UI lives in src/ui.js (imported as UI_HTML).
 
 // ---------- Tracking ----------
 const GIF_1X1 = new Uint8Array([0x47,0x49,0x46,0x38,0x39,0x61,0x01,0x00,0x01,0x00,0x80,0x00,0x00,0xff,0xff,0xff,0x00,0x00,0x00,0x21,0xf9,0x04,0x01,0x00,0x00,0x00,0x00,0x2c,0x00,0x00,0x00,0x00,0x01,0x00,0x01,0x00,0x00,0x02,0x02,0x44,0x01,0x00,0x3b]);
@@ -1289,8 +1040,9 @@ async function handleTracking(req, env, url, seg) {
   const token = seg[seg.length - 1];
   const send = token ? await one(env, `SELECT * FROM scheduled_sends WHERE tracking_token=?`, token) : null;
   if (seg[0] === "t" && seg[1] === "o") {
-    if (send) await run(env, `INSERT INTO tracking_events (id, org_id, send_id, contact_id, campaign_id, event_type, user_agent, created_at) VALUES (?,?,?,?,?,?,?,?)`,
+    if (send) { await run(env, `INSERT INTO tracking_events (id, org_id, send_id, contact_id, campaign_id, event_type, user_agent, created_at) VALUES (?,?,?,?,?,?,?,?)`,
       uid(), send.org_id, send.id, send.contact_id, send.campaign_id, "open", req.headers.get("User-Agent") || null, nowISO());
+      await getV2().emit(env, send.org_id, "tracking_open", { send_id: send.id, campaign_id: send.campaign_id }); }
     return new Response(GIF_1X1, { headers: { "Content-Type": "image/gif", "Cache-Control": "no-store, no-cache, must-revalidate" } });
   }
   if (seg[0] === "t" && seg[1] === "c") {
@@ -1298,8 +1050,9 @@ async function handleTracking(req, env, url, seg) {
     let valid = false;
     try { const u = new URL(target); valid = u.protocol === "http:" || u.protocol === "https:"; } catch {}
     if (!valid) return new Response("Invalid link", { status: 400 });
-    if (send) await run(env, `INSERT INTO tracking_events (id, org_id, send_id, contact_id, campaign_id, event_type, url, user_agent, created_at) VALUES (?,?,?,?,?,?,?,?,?)`,
+    if (send) { await run(env, `INSERT INTO tracking_events (id, org_id, send_id, contact_id, campaign_id, event_type, url, user_agent, created_at) VALUES (?,?,?,?,?,?,?,?,?)`,
       uid(), send.org_id, send.id, send.contact_id, send.campaign_id, "click", target, req.headers.get("User-Agent") || null, nowISO());
+      await getV2().emit(env, send.org_id, "tracking_click", { send_id: send.id, campaign_id: send.campaign_id, url: target }); }
     return Response.redirect(target, 302);
   }
   if (seg[0] === "u") {
@@ -1312,6 +1065,8 @@ async function handleTracking(req, env, url, seg) {
       await logActivity(env, send.org_id, "unsubscribe", "contact", send.contact_id, send.to_email);
       await runAutomations(env, send.org_id, "unsubscribe", { contact_id: send.contact_id, email: send.to_email });
       await fireWebhooks(env, send.org_id, "unsubscribe", { email: send.to_email, campaign_id: send.campaign_id });
+      if (send.contact_id) await cancelPendingForContact(env, { run }, { orgId: send.org_id, contactId: send.contact_id, reason: "unsubscribe" });
+      await getV2().emit(env, send.org_id, "unsubscribe", { email: send.to_email, campaign_id: send.campaign_id });
     }
     const html = "<!doctype html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>Unsubscribed — Warmbly</title></head>"
       + "<body style=\"font-family:-apple-system,Segoe UI,Roboto,sans-serif;background:#faf7f4;color:#1f1b16;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;padding:24px\">"
@@ -1333,9 +1088,27 @@ export default {
       if (url.pathname === "/health") {
         let db = false;
         try { await migrate(env); db = true; } catch {}
-        return json({ status: "ok", app: env.APP_NAME || "Warmbly", version: VERSION, transport: env.TRANSPORT || "simulated", database: db, time: nowISO() });
+        return json({ status: "ok", app: env.APP_NAME || "Warmbly", version: VERSION, transport: "live",
+          transports: ["gmail_api", "microsoft_graph", "smtp_imap", "simulated"], database: db,
+          storage_backend: blobBackend(env) || "d1", ai: !!env.AI, realtime: !!env.ROOMS, time: nowISO() });
       }
       await migrate(env);
+      if (seg[0] === "oauth") {
+        const res = await getV2().handlePublic(req, env, url, seg);
+        if (res) return res;
+      }
+      if (seg[0] === "api" && seg[1] === "realtime") {
+        if (!env.ROOMS) return fail("Realtime is not configured", 503);
+        const token = url.searchParams.get("token") || "";
+        const payload = env.SESSION_SECRET ? await verifyJWT(token, env.SESSION_SECRET) : null;
+        if (!payload?.org_id) return fail("Authentication required", 401);
+        const stub = env.ROOMS.get(env.ROOMS.idFromName("org:" + payload.org_id));
+        const headers = new Headers(req.headers);
+        headers.set("X-Warmbly-User-Id", payload.sub || "");
+        headers.set("X-Warmbly-Email", payload.email || "");
+        headers.set("X-Warmbly-Org-Id", payload.org_id);
+        return stub.fetch(new Request(req.url, { method: req.method, headers }));
+      }
       if (seg[0] === "t" || seg[0] === "u") {
         const res = await handleTracking(req, env, url, seg);
         if (res) return res;
@@ -1359,23 +1132,13 @@ export default {
   },
   async scheduled(event, env, ctx) {
     await migrate(env);
-    const queued = await enqueue(env, { type: "process_sends", source: "cron" });
-    if (!queued) await processDueSends(env);
-    // Daily warmup generation, idempotent per day (generateWarmupTasks tops up
-    // to each participant's ramp, so repeated cron runs create nothing new).
-    const orgs = await all(env, `SELECT DISTINCT org_id FROM warmup_pools`);
-    for (const o of orgs) {
-      const sent = await enqueue(env, { type: "warmup_run", org_id: o.org_id, source: "cron" });
-      if (!sent) { try { await generateWarmupTasks(env, o.org_id); } catch (e) { console.error("warmup cron", e); } }
-    }
+    await getV2().cron(env);
   },
   async queue(batch, env, ctx) {
     await migrate(env);
     for (const message of batch.messages) {
       try {
-        const body = message.body || {};
-        if (body.type === "process_sends") await processDueSends(env);
-        else if (body.type === "warmup_run" && body.org_id) await generateWarmupTasks(env, body.org_id, body.pool_id || null);
+        await getV2().queueMessage(env, message.body || {});
         message.ack();
       } catch (e) {
         console.error("queue message failed", e);

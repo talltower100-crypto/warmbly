@@ -1,48 +1,49 @@
 # Warmbly — Cloudflare edition
 
 A Cloudflare-native Warmbly: one Worker serving the dashboard, REST API,
-campaign/warmup engines, and tracking, backed by D1, Queues, and Cron.
-Transport is **simulated** — sends are scheduled and recorded, not
-delivered, until a mailbox provider is connected. Full rationale, parity
-matrix, and deploy guide: [`../docs/CLOUDFLARE.md`](../docs/CLOUDFLARE.md).
+campaign/warmup engines, realtime, and tracking, backed by D1, KV, Queues,
+a Durable Object, Workers AI, and Cron.
 
-## Quickstart
+**Live transport**: Gmail API, Microsoft Graph, and SMTP/IMAP sending with
+inbox sync, a cross-organization warmup pool, auto-scheduled follow-up
+sequences, Stripe billing, Workers AI features, and Slack/HubSpot/Pipedrive/
+Zapier integrations. Simulated sending is an explicit per-mailbox choice,
+never a silent default. Full rationale, parity matrix, and activation guide:
+[`../docs/CLOUDFLARE.md`](../docs/CLOUDFLARE.md).
 
-```bash
-cd cloudflare
-npx wrangler secret put SESSION_SECRET   # session JWT + warmup token signing
-npx wrangler secret put ENCRYPTION_KEY   # 32-byte base64/hex, credential encryption
-npx wrangler secret put SETUP_TOKEN      # guards first-run setup
-npx wrangler deploy
-```
-
-Then create the workspace (only works while no users exist):
-
-```bash
-curl -X POST https://warmbly.talltower100.workers.dev/api/setup \
-  -H 'Content-Type: application/json' -H 'x-setup-token: <SETUP_TOKEN>' \
-  -d '{"email":"you@example.com","password":"a-strong-password","name":"Your Name","org_name":"Your Workspace"}'
-```
-
-Sign in at https://warmbly.talltower100.workers.dev.
+Live: https://warmbly.talltower100.workers.dev — sign in, or create a new
+workspace from the login page. To send for real, connect a mailbox
+(app password over SMTP/IMAP needs no OAuth app; Google/Microsoft OAuth app
+credentials go in Settings > Mailbox providers).
 
 ## Layout
 
-- `src/index.js` — the entire app: UI, API, engines, tracking (no imports,
-  no dependencies). Schema auto-migrates on first request.
-- `wrangler.jsonc` — Worker `warmbly`, D1 `DB` (`warmbly-db`), Queue
-  `JOBS` (`warmbly-jobs`), cron `*/5 * * * *`.
-- `scripts/qa.mjs` — end-to-end QA against a deployed Worker.
+- `src/index.js` — v1 API surface, tracking, Worker entry (fetch/queue/cron,
+  realtime WebSocket route, OAuth callback).
+- `src/v2.js` — v2 integration: schema, settings, engines, routes.
+- `src/transport/` — MIME, SMTP, IMAP, Gmail API, Microsoft Graph.
+- `src/realtime.js` — `WorkspaceRoom` Durable Object (presence + fanout).
+- `src/pool.js` — cross-organization warmup pool matching/generation.
+- `src/blobs.js` — KV/R2 blob storage for bodies and attachments.
+- `src/sequence.js` — follow-up scheduling, sending windows, stop rules.
+- `src/billing.js`, `src/ai.js`, `src/integrations.js` — Stripe, Workers
+  AI/OpenAI, Slack/HubSpot/Pipedrive.
+- `src/ui.js` — dashboard UI.
+- `wrangler.jsonc` — Worker `warmbly`; D1 `DB` (`warmbly-db`), KV `BODIES`
+  (`warmbly-bodies`), Queue `JOBS` (`warmbly-jobs`), Durable Object `ROOMS`,
+  Workers AI `AI`, cron `*/5 * * * *`. Secrets: `SESSION_SECRET`,
+  `ENCRYPTION_KEY`, `SETUP_TOKEN` (set via `wrangler secret put`, never
+  committed). Schema auto-migrates additively on first request.
+- `test/` — unit/protocol/integration tests. `scripts/qa.mjs` — live QA.
 
 ## Scripts
 
 ```bash
-npm run build   # node --check the Worker + QA script (Workers Builds runs this)
+npm run build   # syntax-check all modules (Workers Builds runs this)
+npm test        # unit + protocol + local integration tests, no network
 npm run deploy  # wrangler deploy
-npm run qa      # WARMBLY_EMAIL=... WARMBLY_PASSWORD=... npm run qa
+npm run qa      # live QA against the deployed Worker (self-cleaning)
 ```
 
 Workers Builds: root directory `/cloudflare`, build `npm run build`,
-deploy `npx wrangler deploy`.
-
-Workers Builds: pushes to `main` auto-build (`npm run build`) and deploy (`npx wrangler deploy`) from `/cloudflare`.
+deploy `npx wrangler deploy`, branch `main`. Pushes to `main` auto-deploy.

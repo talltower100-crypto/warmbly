@@ -1,196 +1,90 @@
 # Warmbly on Cloudflare
 
 Warmbly's upstream stack is a large multi-service system. This fork adds a
-**Cloudflare-native edition** in [`cloudflare/`](../cloudflare/): a single
-Cloudflare Worker (dashboard UI + REST API + campaign/warmup engines +
-tracking) backed by D1, Queues, and Cron Triggers. The upstream tree is
-untouched — everything here is additive.
+**Cloudflare-native edition** in [`cloudflare/`](../cloudflare/): a Cloudflare
+Worker (dashboard UI + REST API + campaign/warmup engines + tracking) backed
+by D1, KV, Queues, a Durable Object, Workers AI, and Cron Triggers. The
+upstream tree is untouched, everything here is additive, and the Apache-2.0
+attribution is preserved.
 
 Live instance for this fork: https://warmbly.talltower100.workers.dev
-(Worker `warmbly`, D1 `warmbly-db`, Queue `warmbly-jobs`, cron every 5 minutes).
+(Worker `warmbly`, D1 `warmbly-db`, KV `warmbly-bodies`, Queue `warmbly-jobs`,
+Durable Object `WorkspaceRoom`, Workers AI, cron every 5 minutes).
+Pushes to `main` auto-build and deploy via Cloudflare Workers Builds
+(root `/cloudflare`, build `npm run build`, deploy `npx wrangler deploy`).
 
-## The honest architecture decision
+## Architecture decision
 
-Upstream Warmbly cannot be lift-and-shifted onto Cloudflare Workers:
+Upstream Warmbly cannot be lift-and-shifted onto Cloudflare Workers: Go
+backend/workers/consumer (1,285 API routes), Rust tracking, Elixir/Phoenix
+realtime, Postgres (~347 tables), Redis, and NATS have no Workers runtime.
+So this edition reimplements the product surface natively on Cloudflare
+primitives, preserving upstream's hard defaults: campaign cap 50/day/mailbox,
+10-minute spacing, warmup ramp 10/day +1/day to a 40/day ceiling, partner
+selection avoiding recent pairings, HMAC warmup tokens, quarantine at 3 spam
+reports or a bounce rate above 5%.
 
-- **Go backend + workers + consumer** (`cmd/`, `internal/` — 3,212 Go files,
-  1,285 API routes) have no Go runtime on Workers.
-- **Rust tracking service** (`tracking/`, axum/tokio) and **Elixir/Phoenix
-  realtime** (`realtime/`) likewise do not run on Workers.
-- **Postgres 16** with ~347 tables (487 migrations, UUID/JSONB/array/enum
-  types) is not D1/SQLite; the repository layer is raw Postgres SQL.
-- **Redis** (cache + realtime pub/sub) and **NATS JetStream / Kafka** (event
-  bus) have no direct equivalents in this account's bindings.
-- **Long-lived IMAP/SMTP connections**, per-mailbox send pacing from worker
-  fleets, and websocket fanout/presence assume always-on processes.
+## Former v1 limits: solved
 
-So the Cloudflare edition is a **reimplementation of the product surface** —
-campaigns, sequences, contacts/lists/suppressions, mailboxes, warmup pools
-with ramping, unified inbox with classification, CRM pipeline/deals/tasks,
-automations, deliverability stats, tracking, API keys, webhooks — in one
-self-contained Worker module (`cloudflare/src/index.js`, no dependencies).
-It preserves upstream's hard product defaults: campaign cap 50/day/mailbox,
-10-minute (600s) spacing, warmup ramp starting at 10/day, +1/day, ceiling
-40/day.
-
-### Transport: simulated, on purpose
-
-**No real email is sent by this edition.** `TRANSPORT=simulated`: campaign
-and warmup sends are scheduled, paced, queued, processed, and recorded
-exactly as they would be live (`status = simulated_sent`), and the dashboard
-says so plainly ("Simulated transport" badge). Live sending requires
-connecting a real mailbox provider (Gmail / Microsoft OAuth or SMTP/IMAP
-credentials plus a sending path) — that is the main blocked item below, not
-something to fake.
-
-## Mapping: upstream → Cloudflare
-
-| Upstream | Cloudflare edition | Notes |
-|---|---|---|
-| Postgres 16 (~347 tables) | **D1** (`warmbly-db`, 25 tables) | Auto-migrated on first request (`CREATE TABLE IF NOT EXISTS`, idempotent). UUID text ids, `org_id` scoping, ISO timestamps. |
-| Redis (cache, pub/sub) | **D1** (no KV used) | State that must survive lives in D1; no cache layer needed at this scale. |
-| NATS JetStream / Kafka event bus | **Queues** (`warmbly-jobs`) | Producer + consumer in the same Worker; direct-processing fallback if the binding is absent. |
-| Go worker fleet (send/sync), consumer, scheduler | **Cron Trigger** (`*/5 * * * *`) + **Queue consumer** | Processes due sends; generates daily warmup tasks (idempotent per day). |
-| Rust tracking service | **Worker endpoints** `/t/o/:token`, `/t/c/:token`, `/u/:token` | 1×1 GIF open pixel, click redirect with URL validation, unsubscribe → suppression. No scanner filtering yet. |
-| Elixir/Phoenix realtime + presence | **Polling / page refresh** (degraded) | No websockets or presence in v1. |
-| Blob storage (filesystem/S3 message bodies) | **D1 text columns** (degraded) | R2 is not enabled on this account, so bodies are stored as text in D1; no attachments/large bodies. |
-| Envelope encryption (local AES key / AWS KMS) | **Worker secrets + AES-GCM** | Mailbox credentials encrypted with `ENCRYPTION_KEY` (32-byte base64/hex), stored as `iv:ciphertext`, write-only via the API, never returned. |
-| `AUTH_SECRET` JWT sessions | **HS256 JWT** signed with `SESSION_SECRET` | PBKDF2-SHA256 password hashing (WebCrypto). API keys stored as SHA-256 hashes, shown once. |
-| React dashboard (`web/`, 95 pages) | **Single-page vanilla JS dashboard** served by the Worker | Dashboard, Campaigns, Contacts, Mailboxes, Warmup, Inbox, CRM, Automations, Deliverability, Settings. |
-| Static-edge + portal Workers (`deploy/cloudflare/`, `portal/`) | Unchanged upstream | Already Workers-native; not part of this edition. |
-
-## Parity matrix
-
-### Works
-
-- Auth (login, session JWT, API keys), first-run setup with a seeded,
-  operating workspace (mailboxes, contacts, lists, campaigns with history,
-  warmup pool, inbox replies, CRM pipeline/deals/tasks, automations).
-- Mailboxes CRUD with encrypted write-only credentials, caps, spacing,
-  health scores, quarantine on spam/bounce thresholds.
-- Contacts, bulk import, lists, suppressions.
-- Campaigns with multi-step sequences, mailbox assignment, launch
-  (round-robin across mailboxes respecting per-mailbox daily cap and
-  spacing, suppression- and duplicate-aware enrollment), pause.
-- Warmup pools/participants, daily task generation with upstream ramp
-  (10 +1/day → 40), partner selection avoiding same mailbox/domain and
-  pairings from the last 7 days, HMAC-signed recipient-bound task tokens,
-  token verification, spam/bounce reporting with auto-quarantine
-  (≥3 spam reports or >5% bounce rate).
-- Unified inbox: list, classify (interested / not interested / out of
-  office / bounce), read/snooze, recorded replies.
-- CRM: pipelines/stages, deals (stage moves fire automations/webhooks),
-  tasks.
-- Automations on reply-classified / bounce / unsubscribe / deal-stage
-  events: create task, add suppression, move deal stage, webhook.
-- Webhooks with recorded deliveries and test sends; tracking pixel/click/
-  unsubscribe; stats overview (counts, rates, 14-day series) and
-  per-campaign stats; activity log.
-
-### Degraded
-
-- **Warmup pool network** — single-tenant dry-run: tasks are generated and
-  token-verified within your own mailboxes; there is no cross-customer
-  monitored pool, reciprocity weighting, or placement feedback yet.
-- **Realtime** — no websocket presence/live edits; the dashboard refreshes
-  on navigation (upstream: Phoenix channels).
-- **Message bodies / attachments** — text in D1; no R2 object storage
-  (not enabled on this account), so no large bodies or attachments.
-- **Tracking** — no scanner/bot filtering or IP hashing (upstream Rust
-  service has both).
-- **Follow-up steps** — step 1 is scheduled at launch; later steps are
-  stored with delays but not yet auto-scheduled on reply/no-reply logic.
-- **Deliverability** — health/quarantine/suppression work; no placement
-  tests, sending-domain (SPF/DKIM/DMARC) checks, or email verification.
-
-### Blocked / not ported
-
-- **Real sending and sync** — Gmail/Microsoft OAuth, SMTP/IMAP send and
-  inbox sync are blocked until provider credentials and a sending path are
-  connected. Until then transport stays simulated; nothing is delivered.
-- **Billing** (Stripe), **AI features** (generation, reply classification
-  models, advisor), **integrations** (HubSpot/Pipedrive/Salesforce/Slack/
-  Zapier/Make), **agency/partner** management, **forms/portal** hosting,
-  **admin control panel**, **marketing site**, **docs site**, and the
-  **iOS app** are not ported in v1.
-- **Multi-user/org management** — one admin user per workspace in v1
-  (schema is org-scoped, so this can grow).
-
-## Deploy
-
-The Worker is one file with no build step and no dependencies.
-
-**Workers Builds (git-connected):**
-
-- Root directory: `/cloudflare`
-- Build command: `npm run build` (syntax-checks the Worker and QA script)
-- Deploy command: `npx wrangler deploy`
-
-**Manual:**
-
-```bash
-cd cloudflare
-npx wrangler deploy
-```
-
-Bindings are declared in `cloudflare/wrangler.jsonc`: D1 `DB`
-(`warmbly-db`), Queue producer/consumer `JOBS` (`warmbly-jobs`,
-batch 10 / 5s), cron `*/5 * * * *`, vars `APP_NAME=Warmbly`,
-`TRANSPORT=simulated`. The schema migrates itself on first request.
-
-### Secrets
-
-Set these as Worker secrets (never in `wrangler.jsonc` or git):
-
-| Secret | Purpose |
+| v1 limit | v2 solution |
 |---|---|
-| `SESSION_SECRET` | Signs session JWTs and warmup task tokens. Without it the API returns 503 (except `/health`). |
-| `ENCRYPTION_KEY` | 32-byte key (base64 or 64-char hex) for AES-GCM mailbox-credential encryption. Required only when storing credentials. |
-| `SETUP_TOKEN` | Guards `POST /api/setup` (header `x-setup-token`); setup only works while no users exist. |
+| Simulated transport only | Real sending + inbox sync per mailbox: **Gmail API** and **Microsoft Graph** (full OAuth connect flow, token refresh, encrypted tokens), **SMTP/IMAP** over Workers TCP sockets (465 implicit TLS, 587 STARTTLS, AUTH PLAIN/LOGIN/XOAUTH2; IMAP 993 with spam-folder rescue), including app-password connections that need no OAuth app. MIME with tracking pixel/click rewriting, List-Unsubscribe, threading headers. Connection-test endpoint performs a real handshake. Simulated remains only as an explicit per-mailbox choice. |
+| Single-tenant dry-run warmup | Public signup, invites and roles (owner/admin/member) create real multi-customer workspaces. The **global warmup pool** matches partners **across organizations** (only the mailbox address, tier and health cross org boundaries; never contact or campaign data), sends through each mailbox's real transport, verifies HMAC tokens on inbox sync, rescues warmup mail from spam, and auto-replies. Real exchange activates automatically once two or more real mailboxes are enrolled. |
+| Polling instead of realtime | **Durable Object** (`WorkspaceRoom`, WebSocket hibernation) per workspace: presence, live event fanout (inbox, sends, opens, clicks, replies, warmup, deals, billing), dashboard subscribes over `wss` and updates without refresh. Polling is only a reconnect fallback. |
+| Email bodies in D1 | **Blob storage abstraction**: KV namespace `warmbly-bodies` today (R2 is not enabled on this account; if it is enabled later and bound as `BODIES_R2`, the same code prefers R2 with no API change). Bodies and attachments (up to 25 MiB) live as blobs with hash/size metadata in D1; existing D1 bodies were migrated and the D1 body columns cleared. Attachment upload/download endpoints included. |
+| Follow-up steps not auto-scheduled | Sequence engine: step N+1 auto-schedules when step N sends, honoring per-step delay (days or minutes), campaign sending window and timezone, and per-mailbox caps/spacing. Stops automatically on reply, bounce, unsubscribe or suppression; pause holds pending steps, resume releases them. Queue + Cron process due steps through the mailbox's transport. |
+| Billing not ported | **Stripe**: Starter/Growth/Scale plans with mailbox/contact/monthly-send limits enforced in the app, Checkout Sessions, Customer Portal, and a signature-verified webhook driving subscription state. Keys and price IDs are pasted in Settings (encrypted, write-only); pasting them turns billing on with no code change. |
+| AI not ported | **Workers AI** by default (small model, configurable), optional OpenAI key in Settings. Wired into warmup conversation generation, reply classification, sequence copy generation, and subject-line suggestions, with built-in content fallback if AI is unavailable. |
+| Integrations not ported | **Slack** event notifications, **HubSpot** and **Pipedrive** contact/deal sync with test-connection, **Zapier/Make** via webhooks plus the REST API and API keys. Tokens are encrypted and write-only; sync status and errors are recorded. |
 
-```bash
-cd cloudflare
-npx wrangler secret put SESSION_SECRET
-npx wrangler secret put ENCRYPTION_KEY
-npx wrangler secret put SETUP_TOKEN
-```
+## Mapping: upstream to Cloudflare
 
-### First run
+| Upstream | Cloudflare edition |
+|---|---|
+| Postgres (~347 tables) | D1 `warmbly-db` (auto-migrating, additive migrations; v1 data and logins keep working) |
+| Redis pub/sub + Elixir realtime | Durable Object WebSocket rooms with presence |
+| NATS/Kafka event bus | Queues `warmbly-jobs` + Cron `*/5 * * * *` |
+| Go worker fleet (send/sync) | Worker transport modules (Gmail/Graph/SMTP/IMAP) driven by Queue/Cron |
+| Rust tracking | Worker endpoints `/t/o/:token`, `/t/c/:token`, `/u/:token` |
+| Blob store (filesystem/S3) | KV `warmbly-bodies` (R2-ready abstraction) |
+| Envelope encryption | AES-GCM with `ENCRYPTION_KEY`; credentials/tokens/secrets write-only, never returned |
+| React dashboard | Single-page dashboard served by the Worker (10 sections + Settings for providers, billing, integrations, AI, members) |
 
-```bash
-curl -X POST https://warmbly.talltower100.workers.dev/api/setup \
-  -H 'Content-Type: application/json' \
-  -H 'x-setup-token: <SETUP_TOKEN>' \
-  -d '{"email":"you@example.com","password":"a-strong-password","name":"Your Name","org_name":"Your Workspace"}'
-```
+## Activation: what the operator supplies
 
-This creates the organization and admin user and seeds an operating
-workspace. Then sign in at https://warmbly.talltower100.workers.dev.
+These are account-setup steps in Settings, not code limits:
+
+1. **Send for real**: connect a mailbox. Fastest path needs no OAuth app:
+   Mailboxes > Connect mailbox > SMTP/IMAP with an app password
+   (Gmail: `smtp.gmail.com:587` / `imap.gmail.com:993`; Microsoft:
+   `smtp.office365.com:587` / `outlook.office365.com:993`). Or paste a
+   Google/Microsoft OAuth client ID + secret in Settings > Mailbox providers
+   (redirect URI shown there: `/oauth/callback`), then use
+   "Connect with Google/Microsoft" on the mailbox.
+2. **Warmup pool**: enroll connected mailboxes in Warmup > Global pool.
+   Cross-customer exchange starts when at least two real mailboxes (any
+   workspaces) are enrolled.
+3. **Billing**: paste Stripe secret key, webhook secret, and the three price
+   IDs in Settings > Billing; point the Stripe webhook at
+   `/api/billing/webhook`.
+4. **Integrations**: paste Slack webhook URL, HubSpot private-app token,
+   and/or Pipedrive API token in Settings > Integrations; use Test and
+   Sync now. Zapier/Make: add a webhook in Settings and use an API key.
+5. **AI**: Workers AI works out of the box. Paste an OpenAI key in
+   Settings > AI to prefer OpenAI.
+6. **R2 (optional)**: if R2 is enabled on the account later, bind a bucket
+   as `BODIES_R2` in `wrangler.jsonc`; new blobs go to R2 automatically.
 
 ## QA
 
-```bash
-WARMBLY_URL=https://warmbly.talltower100.workers.dev \
-WARMBLY_EMAIL=you@example.com WARMBLY_PASSWORD=... \
-node cloudflare/scripts/qa.mjs
-# or from the repo root:
-node scripts/qa-cloudflare.mjs
-```
-
-The suite covers health, login, stats, mailbox credential write-only
-behavior, contacts/lists/suppressions/import, campaign launch with cap
-enforcement and pause, warmup run/ramp/token verification, inbox
-classification, CRM, automations, API keys, webhook test delivery, and
-tracking pixel/click/unsubscribe. It cleans up what it creates and exits
-non-zero on any failure (`QA: X passed, Y failed`).
-
-## Upstream scale (why this is a reimplementation)
-
-From the audit of `warmbly/warmbly` (Apache-2.0): ~10,114 tree entries;
-Go 3,212 files, TypeScript/TSX ~2,895, SQL 995, Swift 444, Elixir 71,
-Rust 22; 16 Docker Compose services (Postgres, Redis, NATS, backend,
-consumer, worker fleet, Rust tracking, Phoenix realtime, web, admin,
-forms, portal, updater, seed, Mailpit, Dovecot); ~347 Postgres tables
-across 487 migrations; 1,285 API route registrations; 95 dashboard pages.
-The only already-Workers-native upstream pieces are the portal Worker and
-the static-edge Worker under `deploy/cloudflare/`.
+- Unit/protocol tests: `cd cloudflare && npm test`
+  (mock SMTP/IMAP servers, mocked Gmail/Graph/Stripe/HubSpot/Pipedrive
+  fixtures, pool matching, realtime presence, blob/sequence logic, UI
+  contract, plus a local integration harness running the real Worker
+  handlers against in-memory D1/KV/AI/DO stand-ins).
+- Live QA: `node scripts/qa-cloudflare.mjs` creates two throwaway
+  workspaces via signup, exercises transport gates, cross-org pool,
+  sequences, blobs, billing limits, AI, integrations gates and the realtime
+  WebSocket against the deployed Worker, then deletes both workspaces.
+  No real email is sent (test mailboxes are explicitly simulated; the SMTP
+  check targets an unresolvable host).

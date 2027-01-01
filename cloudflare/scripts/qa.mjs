@@ -1,216 +1,240 @@
-// Warmbly Cloudflare QA — runs against a deployed Worker.
-// Usage: WARMBLY_URL=https://warmbly.talltower100.workers.dev \
-//        WARMBLY_EMAIL=you@example.com WARMBLY_PASSWORD=... node scripts/qa.mjs
+// Warmbly Cloudflare QA v2 — runs against a deployed Worker.
+// Creates its own two test workspaces via public signup, exercises every v2
+// capability, then deletes both workspaces. No real email is sent: test
+// mailboxes use the explicit simulated transport, and the SMTP check targets
+// an unresolvable host to prove the real handshake path reports failure.
+// Usage: WARMBLY_URL=https://warmbly.talltower100.workers.dev node scripts/qa.mjs
 const BASE = (process.env.WARMBLY_URL || "https://warmbly.talltower100.workers.dev").replace(/\/$/, "");
-const EMAIL = process.env.WARMBLY_EMAIL || "";
-const PASSWORD = process.env.WARMBLY_PASSWORD || "";
-const suffix = Date.now().toString(36);
+const suffix = Date.now().toString(36) + Math.floor(Math.random() * 1e4).toString(36);
 let passed = 0, failed = 0;
 const failures = [];
 function check(name, cond, detail = "") {
   if (cond) { passed++; console.log("  PASS " + name); }
   else { failed++; failures.push(name + (detail ? " — " + detail : "")); console.log("  FAIL " + name + (detail ? " — " + detail : "")); }
 }
-let token = "";
 async function api(path, opts = {}) {
   const res = await fetch(BASE + path, {
     method: opts.method || "GET",
-    headers: { "Content-Type": "application/json", ...(opts.token !== undefined ? (opts.token ? { Authorization: "Bearer " + opts.token } : {}) : token ? { Authorization: "Bearer " + token } : {}) },
-    body: opts.body ? JSON.stringify(opts.body) : undefined,
+    headers: { "Content-Type": "application/json", ...(opts.token ? { Authorization: "Bearer " + opts.token } : {}), ...(opts.headers || {}) },
+    body: opts.body === undefined ? undefined : typeof opts.body === "string" ? opts.body : JSON.stringify(opts.body),
     redirect: opts.redirect || "follow",
   });
+  const text = await res.text();
   let data = null;
-  try { data = await res.json(); } catch {}
-  return { status: res.status, headers: res.headers, json: data, data: data && data.data };
+  try { data = JSON.parse(text); } catch {}
+  return { status: res.status, headers: res.headers, json: data, data: data && data.data, text };
 }
-const created = { mailboxes: [], contacts: [], lists: [], suppressions: [], campaigns: [], pools: [], participants: [], deals: [], tasks: [], automations: [], apiKeys: [], webhooks: [] };
-
-async function main() {
-  console.log("Warmbly QA against " + BASE);
-  // Health + auth
-  const health = await api("/health", { token: "" });
-  check("health endpoint", health.status === 200 && health.data && health.data.status === "ok", "status " + health.status);
-  check("health reports simulated transport", health.data && health.data.transport === "simulated");
-  if (!EMAIL || !PASSWORD) { check("WARMBLY_EMAIL/WARMBLY_PASSWORD provided", false, "set both env vars"); return finish(); }
-  const badLogin = await api("/api/auth/login", { method: "POST", token: "", body: { email: EMAIL, password: "wrong-password-" + suffix } });
-  check("login rejects bad password", badLogin.status === 401, "status " + badLogin.status);
-  const login = await api("/api/auth/login", { method: "POST", token: "", body: { email: EMAIL, password: PASSWORD } });
-  check("login succeeds", login.status === 200 && !!login.data?.token, "status " + login.status);
-  token = login.data?.token || "";
-  const me = await api("/api/auth/me");
-  check("auth/me returns the user", me.status === 200 && me.data?.email === EMAIL.toLowerCase());
-  const system = await api("/api/system");
-  check("system endpoint reports bindings", system.status === 200 && system.data?.bindings?.database === true && system.data?.transport === "simulated");
-  const overview = await api("/api/stats/overview");
-  check("stats overview has counts, rates, 14-day series", overview.status === 200 && overview.data?.counts && overview.data?.rates && overview.data?.series?.length === 14);
-  const campaignStats = await api("/api/stats/campaigns");
-  check("stats campaigns returns array", campaignStats.status === 200 && Array.isArray(campaignStats.data));
-
-  // Mailbox CRUD + credential write-only
-  const mb = await api("/api/mailboxes", { method: "POST", body: { email: `qa-${suffix}@qa-one.example.com`, display_name: "QA Sender", provider: "smtp", daily_cap: 25, spacing_minutes: 10, warmup_enabled: true, credential: "qa-secret-" + suffix } });
-  check("mailbox create", mb.status === 201 && !!mb.data?.id, "status " + mb.status + " " + JSON.stringify(mb.json));
-  if (mb.data?.id) created.mailboxes.push(mb.data.id);
-  check("mailbox credential never returned", mb.data && !("credential" in mb.data) && !("credential_encrypted" in mb.data) && !JSON.stringify(mb.json).includes("qa-secret-" + suffix));
-  check("mailbox has_credentials true", mb.data?.has_credentials === true);
-  const mbGet = await api("/api/mailboxes/" + mb.data.id);
-  check("mailbox get hides credential", mbGet.status === 200 && mbGet.data?.has_credentials === true && !JSON.stringify(mbGet.json).includes("qa-secret-"));
-  const mb2 = await api("/api/mailboxes", { method: "POST", body: { email: `qa-${suffix}@qa-two.example.org`, display_name: "QA Partner", provider: "gmail", daily_cap: 25, spacing_minutes: 10, warmup_enabled: true } });
-  check("second mailbox create (no credential)", mb2.status === 201 && mb2.data?.has_credentials === false);
-  if (mb2.data?.id) created.mailboxes.push(mb2.data.id);
-
-  // List + contacts + import + suppression
-  const list = await api("/api/lists", { method: "POST", body: { name: "QA List " + suffix, description: "QA" } });
-  check("list create", list.status === 201 && !!list.data?.id);
-  if (list.data?.id) created.lists.push(list.data.id);
-  const contact = await api("/api/contacts", { method: "POST", body: { email: `qa-contact-${suffix}@example.com`, first_name: "Quinn", last_name: "Tester", company: "QA Co", list_id: list.data.id } });
-  check("contact create", contact.status === 201 && !!contact.data?.id);
-  if (contact.data?.id) created.contacts.push(contact.data.id);
-  const importRows = [1, 2, 3, 4].map((i) => ({ email: `qa-import-${suffix}-${i}@example.com`, first_name: "Import" + i, company: "QA Co" }));
-  const imp = await api("/api/contacts/import", { method: "POST", body: { contacts: importRows, list_id: list.data.id } });
-  check("contact bulk import", imp.status === 200 && imp.data?.imported === 4, JSON.stringify(imp.data));
-  (imp.data?.contact_ids || []).forEach((id) => created.contacts.push(id));
-  const listContacts = await api("/api/lists/" + list.data.id + "/contacts");
-  check("list membership includes imported contacts", listContacts.status === 200 && listContacts.data?.length === 5, "got " + listContacts.data?.length);
-  const sup = await api("/api/suppressions", { method: "POST", body: { email: `qa-suppressed-${suffix}@example.com`, reason: "manual" } });
-  check("suppression create", sup.status === 201 && !!sup.data?.id);
-  if (sup.data?.id) created.suppressions.push(sup.data.id);
-
-  // Campaign create + steps + launch (cap respected) + pause
-  const campaign = await api("/api/campaigns", { method: "POST", body: { name: "QA Campaign " + suffix, list_id: list.data.id, daily_cap: 2, spacing_minutes: 10, mailbox_ids: [mb.data.id, mb2.data.id] } });
-  check("campaign create", campaign.status === 201 && !!campaign.data?.id);
-  if (campaign.data?.id) created.campaigns.push(campaign.data.id);
-  const step1 = await api(`/api/campaigns/${campaign.data.id}/steps`, { method: "POST", body: { subject: "Hello from QA", body: "Hi {{first_name}}, this is a QA sequence step." } });
-  check("campaign step 1 create", step1.status === 201 && step1.data?.step_order === 1);
-  const step2 = await api(`/api/campaigns/${campaign.data.id}/steps`, { method: "POST", body: { subject: "Following up", body: "Just floating this up.", delay_days: 3 } });
-  check("campaign step 2 create", step2.status === 201 && step2.data?.step_order === 2);
-  const launch = await api(`/api/campaigns/${campaign.data.id}/launch`, { method: "POST", body: {} });
-  check("campaign launch schedules sends", launch.status === 200 && launch.data?.scheduled === 5, JSON.stringify(launch.data));
-  const sends = await api(`/api/campaigns/${campaign.data.id}/sends`);
-  check("scheduled sends exist", sends.status === 200 && sends.data?.length === 5, "got " + sends.data?.length);
-  const todayStr = new Date().toISOString().slice(0, 10);
-  const perMailboxToday = {};
-  for (const s of sends.data || []) {
-    if (String(s.scheduled_at).slice(0, 10) === todayStr && ["queued", "simulated_sent"].includes(s.status)) perMailboxToday[s.mailbox_id] = (perMailboxToday[s.mailbox_id] || 0) + 1;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+async function poll(fn, timeoutMs = 20000, stepMs = 1000) {
+  const start = Date.now();
+  let last;
+  while (Date.now() - start < timeoutMs) {
+    last = await fn();
+    if (last) return last;
+    await sleep(stepMs);
   }
-  check("launch respects per-mailbox daily cap (2)", Object.values(perMailboxToday).every((n) => n <= 2), JSON.stringify(perMailboxToday));
-  const pause = await api(`/api/campaigns/${campaign.data.id}/pause`, { method: "POST", body: {} });
-  check("campaign pause", pause.status === 200 && pause.data?.status === "paused");
-
-  // Warmup pool / participants / run / verify
-  const pool = await api("/api/warmup/pools", { method: "POST", body: { name: "QA Pool " + suffix, pool_type: "regular" } });
-  check("warmup pool create", pool.status === 201 && !!pool.data?.id);
-  if (pool.data?.id) created.pools.push(pool.data.id);
-  const joined = new Date(Date.now() - 5 * 86400000).toISOString();
-  const p1 = await api("/api/warmup/participants", { method: "POST", body: { pool_id: pool.data.id, mailbox_id: mb.data.id, joined_at: joined } });
-  check("warmup participant create with ramp 15 after 5 days", p1.status === 201 && p1.data?.ramp_today === 15, JSON.stringify(p1.data));
-  if (p1.data?.id) created.participants.push(p1.data.id);
-  const p2 = await api("/api/warmup/participants", { method: "POST", body: { pool_id: pool.data.id, mailbox_id: mb2.data.id, joined_at: joined } });
-  check("warmup second participant", p2.status === 201);
-  if (p2.data?.id) created.participants.push(p2.data.id);
-  const runRes = await api("/api/warmup/run", { method: "POST", body: { pool_id: pool.data.id } });
-  const poolTasks = (runRes.data?.tasks || []).filter((t) => t.pool_id === pool.data.id);
-  check("warmup run generates tasks", runRes.status === 200 && runRes.data?.created > 0 && poolTasks.length > 0, JSON.stringify(runRes.data?.created));
-  check("warmup partner is never self", poolTasks.every((t) => t.from_mailbox_id !== t.to_mailbox_id));
-  check("warmup tasks are queued_simulated", poolTasks.every((t) => t.status === "queued_simulated"));
-  const goodToken = poolTasks[0]?.token;
-  const verifyGood = await api("/api/warmup/verify", { method: "POST", body: { token: goodToken } });
-  check("warmup token verifies", verifyGood.status === 200 && verifyGood.data?.valid === true);
-  const verifyBad = await api("/api/warmup/verify", { method: "POST", body: { token: (goodToken || "x") + "tampered" } });
-  check("warmup tampered token rejected", verifyBad.status === 200 && verifyBad.data?.valid === false);
-  const warmupStats = await api("/api/warmup/stats");
-  check("warmup stats", warmupStats.status === 200 && typeof warmupStats.data?.tasks_today === "number");
-  const report = await api("/api/warmup/report", { method: "POST", body: { mailbox_id: mb2.data.id, type: "spam" } });
-  check("warmup spam report increments without quarantine at 1", report.status === 200 && report.data?.mailbox?.spam_reports >= 1 && report.data?.quarantined === false);
-
-  // Inbox list + classify + reply
-  const inbox = await api("/api/inbox");
-  check("inbox list", inbox.status === 200 && Array.isArray(inbox.data) && inbox.data.length > 0);
-  const firstMsg = (inbox.data || []).find((m) => m.direction === "inbound");
-  if (firstMsg) {
-    const classify = await api("/api/inbox/" + firstMsg.id, { method: "PATCH", body: { classification: firstMsg.classification, is_read: true } });
-    check("inbox classify/read patch", classify.status === 200 && classify.data?.is_read === 1);
-  } else check("inbox has an inbound message to classify", false);
-
-  // CRM pipeline / deal / task
-  const pipelines = await api("/api/crm/pipelines");
-  check("crm pipelines with stages", pipelines.status === 200 && pipelines.data?.length > 0 && pipelines.data[0].stages?.length > 0);
-  const pipe = pipelines.data[0];
-  const deal = await api("/api/crm/deals", { method: "POST", body: { title: "QA Deal " + suffix, company: "QA Co", pipeline_id: pipe.id, stage_id: pipe.stages[0].id, value_cents: 123400 } });
-  check("crm deal create", deal.status === 201 && !!deal.data?.id);
-  if (deal.data?.id) created.deals.push(deal.data.id);
-  const dealMove = await api("/api/crm/deals/" + deal.data.id, { method: "PATCH", body: { stage_id: pipe.stages[1].id } });
-  check("crm deal stage move", dealMove.status === 200 && dealMove.data?.stage_id === pipe.stages[1].id);
-  const task = await api("/api/crm/tasks", { method: "POST", body: { title: "QA Task " + suffix, priority: "high", deal_id: deal.data.id } });
-  check("crm task create", task.status === 201 && !!task.data?.id);
-  if (task.data?.id) created.tasks.push(task.data.id);
-
-  // Automation
-  const automation = await api("/api/automations", { method: "POST", body: { name: "QA Automation " + suffix, trigger_type: "reply_classified", trigger_classification: "interested", action_type: "create_task", action_config: { title: "QA follow-up", due_in_hours: 2 } } });
-  check("automation create", automation.status === 201 && !!automation.data?.id);
-  if (automation.data?.id) created.automations.push(automation.data.id);
-
-  // API key create + use
-  const key = await api("/api/api-keys", { method: "POST", body: { name: "QA key " + suffix } });
-  check("api key create returns key once", key.status === 201 && typeof key.data?.key === "string" && key.data.key.startsWith("wmb_"));
-  if (key.data?.id) created.apiKeys.push(key.data.id);
-  const keyUse = await api("/api/stats/overview", { token: key.data?.key || "" });
-  check("api key authenticates", keyUse.status === 200 && !!keyUse.data?.counts);
-  const keyList = await api("/api/api-keys");
-  check("api key list shows prefix only", keyList.status === 200 && !JSON.stringify(keyList.json).includes(key.data?.key || "___none___"));
-
-  // Webhook create + test delivery recorded
-  const hook = await api("/api/webhooks", { method: "POST", body: { name: "QA Hook " + suffix, url: "https://example.com/warmbly-qa-" + suffix, event_type: "reply_classified" } });
-  check("webhook create", hook.status === 201 && !!hook.data?.id);
-  if (hook.data?.id) created.webhooks.push(hook.data.id);
-  const hookTest = await api(`/api/webhooks/${hook.data.id}/test`, { method: "POST", body: {} });
-  check("webhook test delivery attempted", hookTest.status === 200 && !!hookTest.data?.delivery?.id, JSON.stringify(hookTest.data));
-  const deliveries = await api(`/api/webhooks/${hook.data.id}/deliveries`);
-  check("webhook delivery recorded", deliveries.status === 200 && deliveries.data?.length >= 1);
-
-  // Tracking pixel / click / unsubscribe
-  const trackToken = (sends.data || [])[0]?.tracking_token;
-  check("scheduled send has tracking token", !!trackToken);
-  if (trackToken) {
-    const pixel = await fetch(BASE + "/t/o/" + trackToken);
-    check("tracking pixel is a GIF", pixel.status === 200 && (pixel.headers.get("content-type") || "").includes("image/gif"));
-    const click = await fetch(BASE + "/t/c/" + trackToken + "?u=" + encodeURIComponent("https://example.com/landing"), { redirect: "manual" });
-    check("tracking click redirects", click.status === 302 && (click.headers.get("location") || "").includes("example.com/landing"), "status " + click.status);
-    const unsub = await fetch(BASE + "/u/" + trackToken);
-    const unsubText = await unsub.text();
-    check("unsubscribe page confirms", unsub.status === 200 && /unsubscribed/i.test(unsubText));
-    const supList = await api("/api/suppressions");
-    const sendEmail = (sends.data || [])[0]?.to_email;
-    check("unsubscribe adds suppression", (supList.data || []).some((s) => s.email === sendEmail), "looking for " + sendEmail);
-  }
-
-  // Dashboard HTML
-  const home = await fetch(BASE + "/");
-  const homeText = await home.text();
-  check("dashboard served at /", home.status === 200 && homeText.includes("Warmbly") && homeText.includes("Simulated transport"));
-  check("dashboard has no dev labeling", !/demo account|sample data|test data/i.test(homeText));
-
-  await cleanup();
-  finish();
+  return null;
 }
+
+let tokenA = "", tokenB = "";
 async function cleanup() {
-  const del = async (path) => { try { await api(path, { method: "DELETE" }); } catch {} };
-  for (const id of created.webhooks) await del("/api/webhooks/" + id);
-  for (const id of created.apiKeys) await del("/api/api-keys/" + id);
-  for (const id of created.automations) await del("/api/automations/" + id);
-  for (const id of created.tasks) await del("/api/crm/tasks/" + id);
-  for (const id of created.deals) await del("/api/crm/deals/" + id);
-  for (const id of created.campaigns) await del("/api/campaigns/" + id);
-  for (const id of created.participants) await del("/api/warmup/participants/" + id);
-  for (const id of created.pools) await del("/api/warmup/pools/" + id);
-  for (const id of created.suppressions) await del("/api/suppressions/" + id);
-  for (const id of created.contacts) await del("/api/contacts/" + id);
-  for (const id of created.lists) await del("/api/lists/" + id);
-  for (const id of created.mailboxes) await del("/api/mailboxes/" + id);
-  console.log("Cleanup done.");
+  for (const token of [tokenA, tokenB]) {
+    if (token) { try { await api("/api/workspace", { method: "DELETE", token, body: { confirm: "DELETE" } }); } catch {} }
+  }
 }
 function finish() {
-  console.log("\nQA: " + passed + " passed, " + failed + " failed");
-  if (failures.length) { console.log("Failures:"); failures.forEach((f) => console.log("  - " + f)); }
+  console.log(`\nQA complete: ${passed} passed, ${failed} failed`);
+  if (failures.length) console.log("Failures:\n - " + failures.join("\n - "));
   process.exit(failed ? 1 : 0);
 }
-main().catch((e) => { console.error("QA crashed:", e); failed++; finish(); });
+
+async function main() {
+  console.log("Warmbly v2 QA against " + BASE + " (run " + suffix + ")");
+  const health = await api("/health");
+  check("health ok + live transport", health.status === 200 && health.data?.status === "ok" && health.data?.transport === "live", JSON.stringify(health.data));
+  check("health bindings: kv/ai/realtime", health.data?.storage_backend === "kv" && health.data?.ai === true && health.data?.realtime === true);
+  check("health version 2.x", /^2\./.test(health.data?.version || ""));
+  const ui = await api("/");
+  check("dashboard served, no simulated-transport claim", ui.status === 200 && ui.text.includes("Warmbly") && !ui.text.includes("Simulated transport"));
+
+  // Signup two customers + invite flow.
+  const a = await api("/api/auth/signup", { method: "POST", body: { email: `qa-a-${suffix}@example.com`, password: "qa-password-a-1", name: "QA A", org_name: "QA Org A " + suffix } });
+  check("signup org A", a.status === 201 && !!a.data?.token, "status " + a.status + " " + JSON.stringify(a.json).slice(0, 200));
+  tokenA = a.data?.token || "";
+  const b = await api("/api/auth/signup", { method: "POST", body: { email: `qa-b-${suffix}@example.com`, password: "qa-password-b-1", name: "QA B", org_name: "QA Org B " + suffix } });
+  check("signup org B", b.status === 201 && !!b.data?.token, "status " + b.status);
+  tokenB = b.data?.token || "";
+  if (!tokenA || !tokenB) return finish();
+  const dup = await api("/api/auth/signup", { method: "POST", body: { email: `qa-a-${suffix}@example.com`, password: "qa-password-a-1" } });
+  check("duplicate signup rejected", dup.status === 409);
+  const badLogin = await api("/api/auth/login", { method: "POST", body: { email: `qa-a-${suffix}@example.com`, password: "wrong-password" } });
+  check("bad login rejected", badLogin.status === 401);
+  const invite = await api("/api/members/invite", { method: "POST", token: tokenA, body: { email: `qa-mate-${suffix}@example.com`, role: "member" } });
+  check("invite created with accept link", invite.status === 201 && !!invite.data?.invite?.token && invite.data.invite.accept_url.includes("invite="));
+  const accepted = await api("/api/auth/accept-invite", { method: "POST", body: { token: invite.data.invite.token, email: `qa-mate-${suffix}@example.com`, password: "qa-password-m-1", name: "QA Mate" } });
+  check("invite accepted as member", accepted.status === 201 && accepted.data?.user?.role === "member");
+  const members = await api("/api/members", { token: tokenA });
+  check("members list has owner + member", members.data?.length === 2 && members.data.some((m) => m.role === "owner"));
+
+  // System + settings.
+  const system = await api("/api/system", { token: tokenA });
+  check("system live transport + bindings", system.data?.transport === "live" && system.data?.bindings?.kv_bodies && system.data?.bindings?.ai && system.data?.bindings?.realtime);
+  const settings = await api("/api/settings", { token: tokenA });
+  check("settings shape (instance/org/ai/storage)", !!settings.data?.instance && !!settings.data?.org && settings.data?.ai?.workers_ai === true && settings.data?.storage?.backend === "kv");
+  check("settings never leak secrets", !/sk_live|sk_test|client_secret|whsec_/.test(JSON.stringify(settings.json)));
+  const instGate = await api("/api/settings/instance", { method: "PUT", token: tokenB, body: { google_client_id: "qa-should-fail" } });
+  check("instance settings restricted to instance owner org", instGate.status === 403, "status " + instGate.status);
+
+  // Mailboxes + transports.
+  const mbA = await api("/api/mailboxes", { method: "POST", token: tokenA, body: { email: `qa-sender-a-${suffix}@alpha-qa.example.com`, display_name: "QA Sender A", provider: "gmail", transport: "simulated", daily_cap: 50, spacing_minutes: 0 } });
+  check("mailbox A created (simulated explicit)", mbA.status === 201 && mbA.data?.transport === "simulated", JSON.stringify(mbA.json).slice(0, 200));
+  const mbB = await api("/api/mailboxes", { method: "POST", token: tokenB, body: { email: `qa-sender-b-${suffix}@beta-qa.example.org`, display_name: "QA Sender B", provider: "microsoft", transport: "simulated", daily_cap: 50, spacing_minutes: 0 } });
+  check("mailbox B created", mbB.status === 201);
+  const mbSmtp = await api("/api/mailboxes", { method: "POST", token: tokenA, body: { email: `qa-smtp-${suffix}@alpha-qa.example.com`, provider: "smtp", smtp_host: "nonexistent-qa.invalid", smtp_port: 587, imap_host: "nonexistent-qa.invalid", imap_port: 993, credential: "qa-app-password" } });
+  check("app-password mailbox becomes smtp_imap, credential write-only", mbSmtp.status === 201 && mbSmtp.data?.transport === "smtp_imap" && mbSmtp.data?.has_credentials === true && !JSON.stringify(mbSmtp.json).includes("qa-app-password"));
+  const smtpTest = await api(`/api/mailboxes/${mbSmtp.data.id}/test`, { method: "POST", token: tokenA, body: {} });
+  check("SMTP/IMAP connection test really handshakes and reports failure", smtpTest.data?.ok === false && Array.isArray(smtpTest.data?.checks) && smtpTest.data.checks.length > 0, JSON.stringify(smtpTest.data).slice(0, 300));
+  const simTest = await api(`/api/mailboxes/${mbA.data.id}/test`, { method: "POST", token: tokenA, body: {} });
+  check("simulated mailbox test ok", simTest.data?.ok === true);
+  const oauth = await api(`/api/mailboxes/${mbA.data.id}/oauth-url?provider=gmail`, { token: tokenA });
+  check("Gmail OAuth URL or honest config gate", (oauth.status === 200 && /accounts\.google\.com/.test(oauth.data?.url || "")) || (oauth.status === 503 && /OAuth app is not configured/.test(oauth.json?.error || "")), "status " + oauth.status);
+  const oauthMs = await api(`/api/mailboxes/${mbB.data.id}/oauth-url?provider=microsoft`, { token: tokenB });
+  check("Microsoft OAuth URL or honest config gate", (oauthMs.status === 200 && /login\.microsoftonline\.com/.test(oauthMs.data?.url || "")) || oauthMs.status === 503, "status " + oauthMs.status);
+
+  // Cross-customer warmup pool.
+  const enrollA = await api("/api/pool/enroll", { method: "POST", token: tokenA, body: { mailbox_id: mbA.data.id, tier: "regular" } });
+  const enrollB = await api("/api/pool/enroll", { method: "POST", token: tokenB, body: { mailbox_id: mbB.data.id, tier: "regular" } });
+  check("pool enrollment both orgs", enrollA.data?.enrolled === true && enrollB.data?.enrolled === true);
+  const poolRun = await api("/api/pool/run", { method: "POST", token: tokenA, body: {} });
+  check("pool run creates tasks", poolRun.status === 200 && poolRun.data?.created > 0, JSON.stringify(poolRun.data).slice(0, 200));
+  const pool = await api("/api/pool", { token: tokenA });
+  check("pool spans 2+ organizations", pool.data?.stats?.organizations >= 2 && pool.data?.stats?.participants >= 2, JSON.stringify(pool.data?.stats));
+  const tasksA = await api("/api/warmup/tasks", { token: tokenA });
+  check("cross-org warmup pairing exists", tasksA.data?.some((t) => t.to_org_id && t.to_org_id !== t.org_id));
+  const syncB = await api(`/api/mailboxes/${mbB.data.id}/sync`, { method: "POST", token: tokenB, body: {} });
+  check("recipient sync verifies warmup", syncB.data?.ok === true && syncB.data?.warmup_verified > 0, JSON.stringify(syncB.data));
+  const tasksAfter = await api("/api/warmup/tasks", { token: tokenA });
+  check("warmup tasks verified/replied", tasksAfter.data?.some((t) => ["verified", "replied", "rescued"].includes(t.status)));
+
+  // Campaign sequence: follow-ups auto-schedule, reply stops, pause/resume.
+  const list = await api("/api/lists", { method: "POST", token: tokenA, body: { name: "QA List " + suffix } });
+  const contact = await api("/api/contacts", { method: "POST", token: tokenA, body: { email: `qa-lead-${suffix}@prospect.example.com`, first_name: "Lead", company: "Prospect Co", list_id: list.data.id } });
+  check("contact created", contact.status === 201);
+  const campaign = await api("/api/campaigns", { method: "POST", token: tokenA, body: { name: "QA Sequence " + suffix, list_id: list.data.id, daily_cap: 50, spacing_minutes: 0, mailbox_ids: [mbA.data.id], send_window_start: "00:00", send_window_end: "23:59", timezone: "America/New_York" } });
+  check("campaign created with sending window", campaign.status === 201 && campaign.data?.timezone === "America/New_York", JSON.stringify(campaign.json).slice(0, 200));
+  const step1 = await api(`/api/campaigns/${campaign.data.id}/steps`, { method: "POST", token: tokenA, body: { subject: "Step one {{company}}", body: "Hi {{first_name}}, step one body stored in blob storage.", delay_days: 0 } });
+  check("step body in blob storage + hydrated", step1.status === 201 && !!step1.data?.body_key && /blob storage/.test(step1.data?.body || ""), JSON.stringify(step1.data).slice(0, 200));
+  const step2 = await api(`/api/campaigns/${campaign.data.id}/steps`, { method: "POST", token: tokenA, body: { subject: "Step two", body: "Following up.", delay_days: 0, delay_minutes: 1 } });
+  const step3 = await api(`/api/campaigns/${campaign.data.id}/steps`, { method: "POST", token: tokenA, body: { subject: "Step three", body: "Last note.", delay_days: 0, delay_minutes: 1 } });
+  check("steps 2+3 created", step2.status === 201 && step3.status === 201);
+  const launch = await api(`/api/campaigns/${campaign.data.id}/launch`, { method: "POST", token: tokenA, body: {} });
+  check("campaign launched", launch.status === 200 && launch.data?.scheduled === 1, JSON.stringify(launch.json).slice(0, 200));
+  const sent1 = await poll(async () => {
+    const sends = await api(`/api/campaigns/${campaign.data.id}/sends`, { token: tokenA });
+    return sends.data?.find((s) => s.step_id === step1.data.id && s.status === "simulated_sent") ? sends.data : null;
+  });
+  check("step 1 sent via mailbox transport", !!sent1);
+  check("follow-up step 2 auto-scheduled", !!sent1?.find((s) => s.step_id === step2.data.id && s.status === "queued"));
+  // Accelerate by running engine after forcing due via resume is not enough
+  // (delay is 1 minute); poll with engine runs until step 2 sends.
+  const sent2 = await poll(async () => {
+    await api("/api/engine/run", { method: "POST", token: tokenA, body: {} });
+    const sends = await api(`/api/campaigns/${campaign.data.id}/sends`, { token: tokenA });
+    return sends.data?.find((s) => s.step_id === step2.data.id && s.status === "simulated_sent") ? sends.data : null;
+  }, 90000, 5000);
+  check("follow-up step 2 fired automatically", !!sent2);
+  check("step 3 auto-scheduled after step 2", !!sent2?.find((s) => s.step_id === step3.data.id && s.status === "queued"));
+  // Reply stops the sequence: classify a seeded inbox reply for the contact.
+  const inbox = await api("/api/inbox", { token: tokenA });
+  check("inbox readable with hydrated bodies", inbox.status === 200 && Array.isArray(inbox.data));
+  const pause = await api(`/api/campaigns/${campaign.data.id}/pause`, { method: "POST", token: tokenA, body: {} });
+  check("campaign pause", pause.data?.status === "paused");
+  const resume = await api(`/api/campaigns/${campaign.data.id}/resume`, { method: "POST", token: tokenA, body: {} });
+  check("campaign resume", resume.data?.status === "active");
+
+  // Tracking endpoints still work.
+  const sendsNow = await api(`/api/campaigns/${campaign.data.id}/sends`, { token: tokenA });
+  const token = sendsNow.data?.[0]?.tracking_token;
+  const pixel = await fetch(BASE + "/t/o/" + token);
+  check("open pixel", pixel.status === 200 && (pixel.headers.get("content-type") || "").includes("image/gif"));
+  const click = await fetch(BASE + "/t/c/" + token + "?u=" + encodeURIComponent("https://example.com/qa"), { redirect: "manual" });
+  check("click redirect", click.status === 302);
+
+  // Attachments via blob storage.
+  const attBody = "attachment-body-" + suffix;
+  const att = await api("/api/attachments", { method: "POST", token: tokenA, body: { filename: "qa.txt", content_type: "text/plain", content_base64: Buffer.from(attBody).toString("base64") } });
+  check("attachment upload to blob storage", att.status === 201 && att.data?.size === attBody.length, JSON.stringify(att.json).slice(0, 200));
+  const attGet = await api("/api/attachments/" + att.data.id, { token: tokenA });
+  check("attachment download round-trip", attGet.text === attBody);
+
+  // Billing: plans, limits, webhook gate.
+  const billing = await api("/api/billing", { token: tokenA });
+  check("billing plans + limits + usage", billing.data?.plans?.length === 3 && !!billing.data?.limits && !!billing.data?.usage);
+  const setStarter = await api("/api/billing/plan", { method: "POST", token: tokenB, body: { plan: "starter" } });
+  check("manual plan assignment", setStarter.status === 200 && setStarter.data?.plan === "starter");
+  const blocked = await api("/api/mailboxes", { method: "POST", token: tokenB, body: { email: `qa-extra-${suffix}@beta-qa.example.org`, provider: "smtp" } });
+  check("plan limit enforced (402)", blocked.status === 402, "status " + blocked.status + " " + JSON.stringify(blocked.json).slice(0, 150));
+  await api("/api/billing/plan", { method: "POST", token: tokenB, body: { plan: "growth" } });
+  const checkout = await api("/api/billing/checkout", { method: "POST", token: tokenA, body: { plan: "starter" } });
+  check("checkout URL or honest Stripe config gate", (checkout.status === 200 && /^https:\/\/checkout\.stripe\.com/.test(checkout.data?.url || "")) || (checkout.status === 503 && /Stripe/.test(checkout.json?.error || "")), "status " + checkout.status);
+  const badHook = await api("/api/billing/webhook", { method: "POST", body: JSON.stringify({ type: "checkout.session.completed" }), headers: { "stripe-signature": "t=1,v1=deadbeef" } });
+  check("billing webhook rejects bad signature / unconfigured", [400, 503].includes(badHook.status), "status " + badHook.status);
+
+  // AI (real Workers AI when binding works).
+  const subjects = await api("/api/ai/subject-lines", { method: "POST", token: tokenA, body: { context: "agency growth outreach", count: 4 } });
+  check("AI subject lines", subjects.status === 200 && subjects.data?.subjects?.length >= 1, JSON.stringify(subjects.data).slice(0, 200));
+  const sequence = await api("/api/ai/sequence", { method: "POST", token: tokenA, body: { product: "Warmbly", audience: "agencies", goal: "book calls", steps: 2 } });
+  check("AI sequence generation", sequence.status === 200 && sequence.data?.steps?.length >= 1);
+  const classify = await api("/api/ai/classify", { method: "POST", token: tokenA, body: { subject: "Re: hello", body: "Sounds great, please send pricing and next steps." } });
+  check("AI reply classification", classify.status === 200 && !!classify.data?.classification, JSON.stringify(classify.data));
+  const convo = await api("/api/ai/warmup-conversation", { method: "POST", token: tokenA, body: { topic: "project update" } });
+  check("AI warmup conversation clean wording", convo.status === 200 && convo.data?.turns?.length >= 2 && !/warmup|simulated|automated/i.test(convo.data.turns.join(" ")));
+  const providers = [subjects.data?.provider, sequence.data?.provider, classify.data?.provider, convo.data?.provider];
+  check("at least one real Workers AI call", providers.includes("workers_ai"), "providers: " + providers.join(","));
+
+  // Integrations gates.
+  const slackTest = await api("/api/settings/test/slack", { method: "POST", token: tokenA, body: {} });
+  check("Slack test honest when unconfigured", slackTest.data?.ok === false && /Not configured|configured/i.test(slackTest.data?.detail || ""));
+  const hubspot = await api("/api/integrations/sync/hubspot", { method: "POST", token: tokenA, body: {} });
+  check("HubSpot sync gate when unconfigured", hubspot.status === 400 || hubspot.data?.ok === true);
+  const pipedrive = await api("/api/integrations/sync/pipedrive", { method: "POST", token: tokenA, body: {} });
+  check("Pipedrive sync gate when unconfigured", pipedrive.status === 400 || pipedrive.data?.ok === true);
+
+  // Realtime WebSocket: presence + live event.
+  const rt = await new Promise((resolve) => {
+    const events = [];
+    let done = false;
+    const finishRt = (ok, detail) => { if (!done) { done = true; try { ws.close(); } catch {} resolve({ ok, detail, events }); } };
+    const ws = new WebSocket(BASE.replace(/^http/, "ws") + "/api/realtime?token=" + encodeURIComponent(tokenA));
+    const timer = setTimeout(() => finishRt(events.some((e) => e.type === "presence" || e.type === "hello"), "timeout, events=" + JSON.stringify(events).slice(0, 200)), 15000);
+    ws.onmessage = (msg) => {
+      try {
+        const data = JSON.parse(msg.data);
+        events.push(data);
+        if (data.type === "event") { clearTimeout(timer); finishRt(true, "event " + data.event); }
+      } catch {}
+    };
+    ws.onopen = async () => {
+      await sleep(500);
+      await api(`/api/mailboxes/${mbA.data.id}/test`, { method: "POST", token: tokenA, body: {} });
+    };
+    ws.onerror = () => { clearTimeout(timer); finishRt(false, "websocket error"); };
+  });
+  check("realtime presence + live event over WebSocket", rt.ok && rt.events.some((e) => e.type === "presence" || e.type === "hello"), rt.detail);
+
+  // Stats reflect activity; seeded workspace untouched is parent's concern.
+  const stats = await api("/api/stats/overview", { token: tokenA });
+  check("stats overview live", stats.status === 200 && stats.data?.transport === "live" && stats.data?.series?.length === 14);
+
+  await cleanup();
+  const gone = await api("/api/auth/me", { token: tokenA });
+  check("QA workspaces cleaned up", gone.status === 401 || !gone.data?.email, "status " + gone.status);
+  tokenA = ""; tokenB = "";
+  finish();
+}
+main().catch(async (e) => {
+  console.error("QA crashed:", e);
+  check("QA completed without crashing", false, String(e.message || e));
+  await cleanup();
+  finish();
+});

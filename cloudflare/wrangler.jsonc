@@ -1,5 +1,8 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
+  "ai": {
+    "binding": "AI"
+  },
   "compatibility_date": "2025-12-01",
   "d1_databases": [
     {
@@ -8,7 +11,29 @@
       "database_name": "warmbly-db"
     }
   ],
+  "durable_objects": {
+    "bindings": [
+      {
+        "class_name": "WorkspaceRoom",
+        "name": "ROOMS"
+      }
+    ]
+  },
+  "kv_namespaces": [
+    {
+      "binding": "BODIES",
+      "id": "7e440b9a3c1c4bca9b04a989cf62145c"
+    }
+  ],
   "main": "src/index.js",
+  "migrations": [
+    {
+      "new_sqlite_classes": [
+        "WorkspaceRoom"
+      ],
+      "tag": "v1"
+    }
+  ],
   "name": "warmbly",
   "observability": {
     "enabled": true
@@ -34,8 +59,10 @@
     ]
   },
   "vars": {
+    "AI_MODEL": "@cf/ibm-granite/granite-4.0-h-micro",
     "APP_NAME": "Warmbly",
-    "TRANSPORT": "simulated"
+    "TRANSPORT": "live",
+    "APP_URL": "https://warmbly.talltower100.workers.dev"
   },
   "workers_dev": true
 }
