@@ -140,7 +140,31 @@ input:focus,select:focus,textarea:focus{outline:2px solid #c7d2fe;border-color:v
 .topbar .ws-switch{font-weight:700;border:1px solid var(--pv-border);background:#fff;border-radius:9px;padding:8px 13px;white-space:nowrap}
 .topbar .spacer{flex:1}
 .icon-btn{width:38px;height:38px;border-radius:10px;border:1px solid var(--pv-border);background:#fff;color:#334155;display:inline-flex;align-items:center;justify-content:center}
-.avatar{width:38px;height:38px;border-radius:999px;background:linear-gradient(145deg,var(--pv-primary),var(--pv-accent));color:#fff;display:inline-flex;align-items:center;justify-content:center;font-weight:800}
+.avatar{width:38px;height:38px;border-radius:999px;background:linear-gradient(145deg,var(--pv-primary),var(--pv-accent));color:#fff;display:inline-flex;align-items:center;justify-content:center;font-weight:800;position:relative;overflow:hidden;flex:0 0 auto;font-size:14px}
+.avatar img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;display:block}
+.avatar-lg{width:84px;height:84px;font-size:30px}
+.avatar-sm{width:34px;height:34px;font-size:13px}
+.avatar-btn{border:0;background:transparent;padding:0;border-radius:999px;line-height:0}
+.member-cell{display:flex;gap:11px;align-items:center;min-width:0}
+.ws-menu-wrap{position:relative}
+.ws-menu{position:absolute;top:calc(100% + 8px);left:0;z-index:65;background:#fff;border:1px solid var(--pv-border);border-radius:14px;box-shadow:0 22px 50px rgba(23,35,59,.20);padding:8px;min-width:300px;max-width:min(380px,92vw);max-height:70vh;overflow:auto}
+.ws-menu-head{font-size:12px;font-weight:800;text-transform:uppercase;letter-spacing:.06em;color:var(--pv-muted);padding:8px 10px 6px;white-space:nowrap}
+.ws-item-row{display:flex;align-items:stretch;gap:4px}
+.ws-item{flex:1;min-width:0;display:flex;align-items:center;gap:10px;border:0;background:transparent;border-radius:10px;padding:9px 10px;text-align:left;color:var(--pv-text);white-space:normal}
+.ws-item:hover:not(:disabled){background:#eef2ff}
+.ws-item.current{background:#eef2ff;cursor:default}
+.ws-item-main{flex:1;min-width:0}
+.ws-item-name{font-weight:700;word-break:normal;overflow-wrap:break-word}
+.ws-item-meta{font-size:12.5px;color:var(--pv-muted);margin-top:2px;white-space:nowrap}
+.ws-check{color:var(--pv-primary);font-weight:900;flex:0 0 auto}
+.ws-rename{align-self:center}
+.ws-menu-foot{border-top:1px solid var(--pv-border);margin-top:6px;padding:8px 4px 4px;display:grid;gap:4px}
+.ws-menu-action{border:0;background:transparent;border-radius:10px;padding:9px 10px;text-align:left;font-weight:650;color:var(--pv-text);white-space:normal}
+.ws-menu-action:hover{background:#eef2ff;color:var(--pv-primary)}
+.profile-pic-row{display:flex;gap:18px;align-items:center;flex-wrap:wrap}
+body.dark .ws-menu{background:#162033;color:var(--pv-text)}
+body.dark .ws-item{color:var(--pv-text)}
+body.dark .ws-item:hover:not(:disabled),body.dark .ws-item.current,body.dark .ws-menu-action:hover{background:#1e2c47}
 .usage-pill{border:1px solid var(--pv-border);border-radius:999px;padding:7px 12px;font-size:13px;font-weight:650;color:#334155;background:#f8fafc;white-space:nowrap}
 .card{border-color:var(--pv-border);border-radius:var(--pv-radius)}
 .subnav-item{border-color:var(--pv-border);color:#475569}.subnav-item:hover{border-color:var(--pv-primary);color:var(--pv-primary)}
@@ -433,6 +457,29 @@ body.dark .rail-toggle{background:#162033}
 @media(max-width:1024px){.main{padding-left:20px;padding-right:20px}.sidebar{width:56px;flex-basis:56px}.sidebar.expanded{width:200px;flex-basis:200px}h1{font-size:24px}.topbar{gap:9px}}
 @media(max-width:768px){.layout{margin:0;border-radius:0;border-left:0;border-right:0;min-height:100dvh}.sidebar{width:52px;flex-basis:52px;padding:12px 6px}.sidebar.expanded{position:fixed;left:0;top:0;bottom:0;width:196px;flex-basis:196px;z-index:70;box-shadow:18px 0 44px rgba(15,23,42,.28);align-items:stretch}.main{padding:0 14px 44px}.page-head{flex-direction:column}.page-head .row{width:100%}.grid,.kpi-row{grid-template-columns:repeat(auto-fit,minmax(min(150px,100%),1fr))}.modal-bg{padding:16px 10px}.modal{padding:20px}.drawer{width:94vw;padding:18px}.subnav{flex-wrap:nowrap;overflow-x:auto;padding-bottom:4px;overscroll-behavior-x:contain}.subnav-item{flex:0 0 auto}#toast-root{left:12px;right:12px;max-width:none}.bulk-bar{bottom:12px}}
 @media(max-width:480px){.sidebar{width:48px;flex-basis:48px}.main{padding:0 12px 40px}.topbar{gap:7px;padding:12px 0}.topbar .ws-switch{max-width:44vw;overflow:hidden;text-overflow:ellipsis}.usage-pill{font-size:12px;padding:6px 9px}.card,.kpi{padding:14px}.stat-value{font-size:24px}h1{font-size:22px}table{min-width:560px}.login-wrap{padding:14px}.login-card{padding:24px 18px}.gs-head .btn-ghost{width:100%}.shortcut-list li{align-items:flex-start;flex-direction:column;gap:5px}}
+.icon{flex:0 0 auto;display:inline-block;vertical-align:-4px}
+.nav-icon{display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px}
+.nav-label{white-space:nowrap;overflow:visible}
+.sidebar.expanded .brand{justify-content:flex-start}
+.sidebar.expanded .nav-item{gap:11px}
+.rail-toggle{display:inline-flex;align-items:center;justify-content:center;gap:7px;white-space:nowrap}
+.topbar .ws-switch{display:inline-flex;align-items:center;gap:7px}
+.search-icon{display:flex;align-items:center}
+.search-clear{display:inline-flex;align-items:center;justify-content:center}
+.filter-chip button{display:inline-flex;align-items:center}
+.provider-chip .icon,.chev{display:inline-flex;align-items:center}
+.gs-check .icon{vertical-align:0}
+.kpi-icon .icon,.empty-icon .icon{vertical-align:0}
+select.badge-select{width:auto;min-width:0;min-height:32px;padding:5px 30px 5px 12px;border:1px solid transparent;border-radius:999px;font-size:12.5px;font-weight:700;cursor:pointer;appearance:none;-webkit-appearance:none;background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23334155' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");background-repeat:no-repeat;background-position:right 10px center}
+select.badge-select.cls-interested{background-color:#dcfce7;color:#166534}
+select.badge-select.cls-not_interested{background-color:#ffe4e6;color:#9f1239}
+select.badge-select.cls-out_of_office{background-color:#fef3c7;color:#92400e}
+select.badge-select.cls-bounce{background-color:#fee2e2;color:#991b1b}
+select.badge-select.cls-unclassified{background-color:#f1f5f9;color:#475569}
+button.badge-toggle{display:inline-flex;align-items:center;gap:6px;border:1px solid transparent;border-radius:999px;padding:5px 12px;font-size:12.5px;font-weight:700;cursor:pointer;white-space:nowrap}
+button.badge-toggle.on{background:#dcfce7;color:#166534}
+button.badge-toggle.off{background:#f1f5f9;color:#475569}
+button.badge-toggle:hover{border-color:currentColor}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important;scroll-behavior:auto!important}.skeleton{animation:none}}
 </style>
 </head>
@@ -449,6 +496,8 @@ var loginMode = "signin";
 var inviteToken = "";
 var pendingConnected = "";
 var presenceUsers = [];
+var myWorkspaces = [];
+var wsMenuOpen = false;
 var ws = null;
 var wsFailures = 0;
 var wsPingTimer = null;
@@ -493,6 +542,118 @@ function api(path, opts) {
   });
 }
 function safe(p, fallback) { return p.catch(function () { return fallback; }); }
+function initialsOf(name, email) {
+  var clean = String(name || "").trim();
+  if (clean) {
+    var parts = clean.split(/\\s+/).filter(Boolean);
+    return (parts[0].slice(0, 1) + (parts.length > 1 ? parts[parts.length - 1].slice(0, 1) : "")).toUpperCase();
+  }
+  var local = String(email || "").split("@")[0].replace(/[^a-zA-Z0-9]+/g, " ").trim();
+  return local ? initialsOf(local, "") : "W";
+}
+function avatarHtml(person, cls) {
+  person = person || {};
+  var initials = person.initials || initialsOf(person.name, person.email);
+  var img = person.avatar_url
+    ? '<img src="' + esc(person.avatar_url) + '" alt="" onerror="this.remove()">'
+    : "";
+  return '<span class="avatar' + (cls ? " " + cls : "") + '" aria-hidden="true"><span>' + esc(initials) + "</span>" + img + "</span>";
+}
+function apiUpload(path, formData) {
+  var h = {};
+  if (token) h.Authorization = "Bearer " + token;
+  return fetch(path, { method: "POST", headers: h, body: formData }).then(function (r) {
+    return r.json().catch(function () { return {}; }).then(function (j) {
+      if (!r.ok || !j.ok) throw new Error(j.error || ("Request failed (" + r.status + ")"));
+      return j.data;
+    });
+  });
+}
+function applyWorkspaceSession(data, message) {
+  if (data && data.token) {
+    token = data.token;
+    localStorage.setItem("warmbly_token", token);
+  }
+  if (data && data.user) me = data.user;
+  if (data && Array.isArray(data.workspaces)) myWorkspaces = data.workspaces;
+  wsMenuOpen = false;
+  presenceUsers = [];
+  hasLiveMailbox = null;
+  stopRealtime();
+  connectRealtime();
+  refreshTransport();
+  if (message) toast(message, "success");
+  render();
+}
+function closeWorkspaceMenu() {
+  wsMenuOpen = false;
+  var menu = el("ws-menu");
+  if (menu) menu.innerHTML = "";
+  var btn = el("ws-switch-btn");
+  if (btn) btn.setAttribute("aria-expanded", "false");
+}
+function workspaceMenuHtml(payload) {
+  var list = (payload && payload.workspaces) || [];
+  var rows = list.map(function (w) {
+    var meta = String(w.role || "member") + (w.kind && w.kind !== "workspace" ? " \u00B7 " + String(w.kind).replace(/_/g, " ") : "")
+      + (w.status === "off" ? " \u00B7 turned off" : "");
+    return '<div class="ws-item-row"><button class="ws-item' + (w.current ? " current" : "") + '"'
+      + (w.current ? ' aria-current="true" disabled' : ' onclick="switchWorkspace(' + q(w.id) + ')"')
+      + '><span class="ws-item-main"><span class="ws-item-name">' + esc(w.name) + '</span>'
+      + '<span class="ws-item-meta" style="display:block">' + esc(meta) + "</span></span>"
+      + (w.current ? '<span class="ws-check" aria-label="Current workspace">\u2713</span>' : "")
+      + "</button>"
+      + (w.can_rename
+        ? '<button class="btn-ghost btn-sm ws-rename" onclick="renameWorkspace(' + q(w.id) + "," + q(w.name) + ')">Rename</button>'
+        : "")
+      + "</div>";
+  }).join("");
+  var foot = '<div class="ws-menu-foot">'
+    + (payload && payload.can_create === false ? ""
+      : '<button class="ws-menu-action" onclick="createWorkspacePrompt()">+ New workspace</button>')
+    + '<button class="ws-menu-action" onclick="closeWorkspaceMenu();go(' + q("settings-workspaces") + ')">Manage workspaces</button></div>';
+  return '<div class="ws-menu" role="menu" aria-label="Switch workspace"><div class="ws-menu-head">Switch workspace</div>'
+    + (rows || '<p class="muted" style="padding:4px 10px">No workspaces yet.</p>') + foot + "</div>";
+}
+function toggleWorkspaceMenu() {
+  if (wsMenuOpen) { closeWorkspaceMenu(); return; }
+  wsMenuOpen = true;
+  var btn = el("ws-switch-btn");
+  if (btn) btn.setAttribute("aria-expanded", "true");
+  var menu = el("ws-menu");
+  if (menu) menu.innerHTML = '<div class="ws-menu" role="menu"><p class="muted" style="padding:8px 10px;margin:0">Loading workspaces\u2026</p></div>';
+  api("/api/me/workspaces").then(function (payload) {
+    myWorkspaces = (payload && payload.workspaces) || [];
+    var node = el("ws-menu");
+    if (node && wsMenuOpen) node.innerHTML = workspaceMenuHtml(payload);
+  }).catch(function (e) {
+    var node = el("ws-menu");
+    if (node && wsMenuOpen) node.innerHTML = '<div class="ws-menu" role="menu"><div class="error" style="margin:4px">' + esc(e.message || e) + "</div></div>";
+  });
+}
+document.addEventListener("click", function (e) {
+  if (!wsMenuOpen) return;
+  var wrap = e.target && e.target.closest ? e.target.closest(".ws-menu-wrap") : null;
+  if (!wrap) closeWorkspaceMenu();
+});
+function switchWorkspace(id) {
+  closeWorkspaceMenu();
+  api("/api/me/workspaces/" + id + "/switch", { method: "POST", body: {} }).then(function (data) {
+    var name = data && data.workspace ? data.workspace.name : "workspace";
+    applyWorkspaceSession(data, "Switched to " + name + ".");
+  }).catch(function (e) { toast(e.message || e, "error"); });
+}
+function createWorkspacePrompt() {
+  closeWorkspaceMenu();
+  openForm("New workspace", [
+    { name: "name", label: "Workspace name", help: "You will be the owner. We will switch you into it right away; its data stays separate from your other workspaces." }
+  ], function (d) {
+    return api("/api/me/workspaces", { method: "POST", body: { name: d.name } }).then(function (data) {
+      applyWorkspaceSession(data, "Workspace " + (data.workspace ? data.workspace.name : d.name) + " created.");
+      return true;
+    });
+  }, "Create workspace");
+}
 function badge(text, kind) { return '<span class="badge ' + (kind || "") + '">' + esc(text) + "</span>"; }
 function statusBadge(s) {
   s = String(s || "unknown");
@@ -587,6 +748,71 @@ function updateSidebarMeta() {
   var p = el("side-presence");
   if (p) p.innerHTML = presenceHtml();
 }
+// One consistent inline SVG icon set for the whole app: 24px grid, stroke
+// 1.8, round caps/joins, currentColor, rendered at 20px by default. Every
+// destination/action uses icon(name) instead of emoji or font glyphs, so
+// icons share weight, size and alignment and inherit the surrounding color
+// (including the uniform active nav state).
+var ICON_PATHS = {
+  grid: '<rect x="3.5" y="3.5" width="7" height="7" rx="1.8"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.8"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.8"/><rect x="13.5" y="13.5" width="7" height="7" rx="1.8"/>',
+  send: '<path d="M22 2 11 13"/><path d="M22 2 15 22l-4-9-9-4Z"/>',
+  users: '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>',
+  inbox: '<path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11Z"/>',
+  mail: '<rect x="2" y="4" width="20" height="16" rx="2"/><path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"/>',
+  settings: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/>',
+  bell: '<path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/>',
+  moon: '<path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/>',
+  search: '<circle cx="11" cy="11" r="7"/><path d="m21 21-4.35-4.35"/>',
+  x: '<path d="M18 6 6 18M6 6l12 12"/>',
+  "chevron-down": '<path d="m6 9 6 6 6-6"/>',
+  "chevron-left": '<path d="m15 18-6-6 6-6"/>',
+  "chevron-right": '<path d="m9 18 6-6-6-6"/>',
+  "chevrons-left": '<path d="m11 17-5-5 5-5M18 17l-5-5 5-5"/>',
+  "chevrons-right": '<path d="m6 17 5-5-5-5M13 17l5-5-5-5"/>',
+  more: '<circle cx="5" cy="12" r="1.6" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.6" fill="currentColor" stroke="none"/><circle cx="19" cy="12" r="1.6" fill="currentColor" stroke="none"/>',
+  flame: '<path d="M8.5 14.5A2.5 2.5 0 0 0 11 12c0-1.38-.5-2-1-3-1.07-2.14-.22-4.05 2-6 .5 2.5 2 4.9 4 6.5 2 1.6 3 3.5 3 5.5a7 7 0 1 1-14 0c0-1.15.43-2.29 1-3a2.5 2.5 0 0 0 2.5 2.5Z"/>',
+  chart: '<path d="M3 3v18h18"/><path d="M8 17v-6M13 17V7M18 17v-3"/>',
+  copy: '<rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>',
+  check: '<path d="M20 6 9 17l-5-5"/>',
+  "arrow-right": '<path d="M5 12h14M13 6l6 6-6 6"/>',
+  "arrow-up": '<path d="M12 19V5M6 11l6-6 6 6"/>',
+  "arrow-down": '<path d="M12 5v14M6 13l6 6 6-6"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
+  upload: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m17 8-5-5-5 5M12 3v12"/>',
+  eye: '<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/>',
+  message: '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2Z"/>',
+  alert: '<path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0Z"/><path d="M12 9v4M12 17h.01"/>',
+  ban: '<circle cx="12" cy="12" r="9"/><path d="m5.5 5.5 13 13"/>',
+  list: '<path d="M8 6h13M8 12h13M8 18h13M3.5 6h.01M3.5 12h.01M3.5 18h.01"/>',
+  building: '<rect x="5" y="3" width="14" height="18" rx="1.5"/><path d="M9 21v-4h6v4M9 7h.01M15 7h.01M9 11h.01M15 11h.01"/>',
+  star: '<path d="m12 3 2.7 5.5 6 .9-4.3 4.2 1 6-5.4-2.9L6.6 19.6l1-6L3.3 9.4l6-.9Z"/>',
+  tag: '<path d="M12.6 2.6 21.4 11.4a2 2 0 0 1 0 2.8l-7.2 7.2a2 2 0 0 1-2.8 0L2.6 12.6A2 2 0 0 1 2 11.2V4a2 2 0 0 1 2-2h7.2a2 2 0 0 1 1.4.6Z"/><path d="M7 7h.01"/>',
+  shield: '<path d="M12 22s8-3.6 8-10V5l-8-3-8 3v7c0 6.4 8 10 8 10Z"/>',
+  repeat: '<path d="m17 2 4 4-4 4"/><path d="M3 11v-1a4 4 0 0 1 4-4h14"/><path d="m7 22-4-4 4-4"/><path d="M21 13v1a4 4 0 0 1-4 4H3"/>',
+  help: '<circle cx="12" cy="12" r="9"/><path d="M9.1 9a3 3 0 0 1 5.8 1c0 2-3 3-3 3M12 17h.01"/>'
+};
+function icon(name, size) {
+  var px = size || 20;
+  return '<svg class="icon" width="' + px + '" height="' + px + '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">' + (ICON_PATHS[name] || ICON_PATHS.grid) + "</svg>";
+}
+function kpiIconName(label) {
+  var t = String(label || "").toLowerCase();
+  if (/campaign|sent|send/.test(t)) return "send";
+  if (/open/.test(t)) return "eye";
+  if (/repl|message|thread|draft/.test(t)) return "message";
+  if (/bounce|spam|alert|error|attention/.test(t)) return "alert";
+  if (/contact|lead|people|member/.test(t)) return "users";
+  if (/list/.test(t)) return "list";
+  if (/compan/.test(t)) return "building";
+  if (/suppress|block/.test(t)) return "ban";
+  if (/unread|mailbox|inbox|seed|placement/.test(t)) return "inbox";
+  if (/interested/.test(t)) return "star";
+  if (/classif|label|promotion|tag/.test(t)) return "tag";
+  if (/warm/.test(t)) return "flame";
+  if (/recurring|repeat/.test(t)) return "repeat";
+  if (/domain|deliverab|health|protect/.test(t)) return "shield";
+  return "chart";
+}
 // Exactly six top-level tabs. Every section lives under one tab and stays
 // reachable through that tab's sub-navigation; go(section) deep links keep
 // working and activate the parent tab plus the section's sub-tab.
@@ -594,7 +820,7 @@ var TABS = [["dashboard", "Dashboard"], ["campaigns", "Campaigns"], ["leads", "L
 var TAB_GROUPS = {
   dashboard: [["dashboard", "Dashboard"], ["analytics", "Analytics"], ["benchmarks", "Benchmarks"], ["credits", "Credits"]],
   campaigns: [["campaigns", "Campaigns"], ["campaign-tools", "Campaign Tools"], ["templates", "Templates"], ["automations", "Automations"], ["lifecycle", "Lifecycle"], ["dialer", "Dialer"], ["voice-chat", "Voice & Chat"]],
-  leads: [["contacts", "Contacts"], ["prospects", "Prospects"], ["lead-finder", "Lead Finder"], ["tags-labels", "Tags & Labels"], ["visitors", "Visitors"], ["crm", "CRM"]],
+  leads: [["contacts", "Contacts"], ["lead-import", "Import Leads"], ["suppression-lists", "Suppression Lists"], ["prospects", "Prospects"], ["lead-finder", "Lead Finder"], ["tags-labels", "Tags & Labels"], ["visitors", "Visitors"], ["crm", "CRM"]],
   inbox: [["inbox", "Inbox"], ["unibox", "Unibox"], ["copilot", "Copilot"]],
   mailboxes: [["mailboxes", "Mailboxes"], ["warmup", "Warmup"], ["mailbox-fleet", "Mailbox Fleet"], ["deliverability", "Deliverability"], ["deliverability-pro", "Deliverability Pro"], ["provisioning", "Provisioning"]],
   settings: [["settings", "Settings"], ["settings-billing", "Plan & Billing"], ["settings-profile", "Profile Settings"], ["settings-workspaces", "Workspaces"], ["settings-account-keys", "Account API Keys"], ["agency", "Client Access"], ["settings-notifications", "Notifications"], ["settings-members", "Members"], ["settings-blocklist", "Block List"], ["settings-workspace-keys", "Workspace API Keys"], ["webhooks", "Webhooks"], ["settings-integrations", "Integrations"], ["settings-labels", "AI Reply Labels"], ["settings-tags", "Tag Manager"], ["settings-fields", "Additional Fields"], ["settings-deliverability", "Deliverability Settings"], ["settings-dfy", "DFY Subscriptions"], ["developer", "Developer"], ["developers", "Developers"], ["security", "Security"], ["enterprise-sso", "Enterprise SSO"], ["settings-system", "System & Providers"]]
@@ -611,8 +837,18 @@ function subnavHtml() {
     return '<a href="?section=' + encodeURIComponent(s[0]) + '" class="subnav-item' + (section === s[0] ? " active" : "") + '"' + (section === s[0] ? ' aria-current="page"' : "") + ' onclick="go(' + q(s[0]) + ');return false">' + esc(s[1]) + "</a>";
   }).join("") + "</nav>";
 }
-var TAB_ICONS = { dashboard: "\u25A6", campaigns: "\u27A4", leads: "\u263A", inbox: "\u2709", mailboxes: "\u2709", settings: "\u2699" };
-function railExpanded() { try { return localStorage.getItem("warmbly_rail") === "1"; } catch (e) { return false; } }
+var TAB_ICONS = { dashboard: "grid", campaigns: "send", leads: "users", inbox: "inbox", mailboxes: "mail", settings: "settings" };
+function railExpanded() {
+  // Labeled (expanded) by default on wide screens so icon + text always
+  // identify the destination; an explicit toggle choice is remembered.
+  // Narrow screens default to the icon rail (expanded overlays content).
+  try {
+    var saved = localStorage.getItem("warmbly_rail");
+    if (saved === "1") return true;
+    if (saved === "0") return false;
+  } catch (e) {}
+  return window.innerWidth > 768;
+}
 function toggleRail() { try { localStorage.setItem("warmbly_rail", railExpanded() ? "0" : "1"); } catch (e) {} render(); }
 function toggleDark() { document.body.classList.toggle("dark"); try { localStorage.setItem("warmbly_dark", document.body.classList.contains("dark") ? "1" : "0"); } catch (e) {} }
 function openPalette() {
@@ -647,22 +883,23 @@ document.addEventListener("keydown", function (e) {
 });
 try { if (localStorage.getItem("warmbly_dark") === "1") document.body.classList.add("dark"); } catch (e) {}
 function shell(content) {
+  wsMenuOpen = false;
   var activeTab = tabForSection(section);
   var expanded = railExpanded();
   var nav = TABS.map(function (t) {
-    return '<a href="#" class="nav-item' + (activeTab === t[0] ? " active" : "") + '" title="' + esc(t[1]) + '" aria-label="' + esc(t[1]) + '"' + (activeTab === t[0] ? ' aria-current="page"' : "") + ' onclick="goTab(' + q(t[0]) + ');return false"><span class="nav-icon" aria-hidden="true">' + (TAB_ICONS[t[0]] || "\u2022") + '</span><span class="nav-label">' + esc(t[1]) + "</span></a>";
+    return '<a href="#" class="nav-item' + (activeTab === t[0] ? " active" : "") + '" data-nav-icon="' + esc(TAB_ICONS[t[0]] || "grid") + '" title="' + esc(t[1]) + '" aria-label="' + esc(t[1]) + '"' + (activeTab === t[0] ? ' aria-current="page"' : "") + ' onclick="goTab(' + q(t[0]) + ');return false"><span class="nav-icon" aria-hidden="true">' + icon(TAB_ICONS[t[0]] || "grid", 20) + '</span><span class="nav-label">' + esc(t[1]) + "</span></a>";
   }).join("");
   var email = me ? (me.email || "") : "";
-  var initials = email ? email.slice(0, 1).toUpperCase() : "W";
-  var topbar = '<header class="topbar"><button class="ws-switch" onclick="go(' + q("agency") + ')" title="Workspaces">My Workspace \u25BE</button>'
-    + '<button class="btn-ghost btn-sm" onclick="openPalette()">Search \u00B7 Ctrl K</button><span class="spacer"></span>'
+  var wsName = me ? (me.org_name || "My Workspace") : "My Workspace";
+  var topbar = '<header class="topbar"><span class="ws-menu-wrap"><button class="ws-switch" id="ws-switch-btn" aria-haspopup="menu" aria-expanded="false" onclick="toggleWorkspaceMenu()" title="Switch workspace">' + esc(wsName) + ' ' + icon("chevron-down", 16) + '</button><span id="ws-menu"></span></span>'
+    + '<button class="btn-ghost btn-sm" onclick="openPalette()">' + icon("search", 16) + 'Search \u00B7 Ctrl K</button><span class="spacer"></span>'
     + '<span class="usage-pill" id="usage-pill">All features included</span>'
-    + '<button class="btn-ghost btn-sm" onclick="openHelp()" aria-label="Help and keyboard shortcuts">Help</button>'
-    + '<button class="icon-btn" title="Notifications" aria-label="Notifications" onclick="go(' + q("settings") + ')">\uD83D\uDD14</button>'
-    + '<button class="icon-btn" title="Toggle dark mode" aria-label="Toggle dark mode" onclick="toggleDark()">\u263E</button>'
-    + '<span class="avatar" title="' + esc(email) + '">' + esc(initials) + "</span></header>";
-  el("app").innerHTML = '<a class="skip-link" href="#main-content">Skip to main content</a><div class="layout"><aside class="sidebar' + (expanded ? " expanded" : "") + '"><div class="brand"><span class="flame">&#128293;</span><span class="brand-name">Warmbly</span></div>' + nav
-    + '<button class="rail-toggle" onclick="toggleRail()" aria-expanded="' + (expanded ? "true" : "false") + '" aria-label="Expand or collapse navigation">' + (expanded ? "\u00AB Collapse" : "\u00BB") + "</button>"
+    + '<button class="btn-ghost btn-sm" onclick="openHelp()" aria-label="Help and keyboard shortcuts">' + icon("help", 16) + 'Help</button>'
+    + '<button class="icon-btn" title="Notifications" aria-label="Notifications" onclick="go(' + q("settings") + ')">' + icon("bell", 20) + '</button>'
+    + '<button class="icon-btn" title="Toggle dark mode" aria-label="Toggle dark mode" onclick="toggleDark()">' + icon("moon", 20) + '</button>'
+    + '<button class="avatar-btn" title="' + esc((me && me.name ? me.name + " \u00B7 " : "") + email) + '" aria-label="Your profile" onclick="go(' + q("settings-profile") + ')">' + avatarHtml(me) + "</button></header>";
+  el("app").innerHTML = '<a class="skip-link" href="#main-content">Skip to main content</a><div class="layout"><aside class="sidebar' + (expanded ? " expanded" : "") + '"><div class="brand"><span class="flame" aria-hidden="true">' + icon("flame", 20) + '</span><span class="brand-name">Warmbly</span></div>' + nav
+    + '<button class="rail-toggle" onclick="toggleRail()" aria-expanded="' + (expanded ? "true" : "false") + '" title="' + (expanded ? "Collapse navigation" : "Expand navigation") + '" aria-label="' + (expanded ? "Collapse navigation" : "Expand navigation") + '">' + icon(expanded ? "chevrons-left" : "chevrons-right", 18) + (expanded ? "<span>Collapse</span>" : "") + "</button>"
     + '<div class="side-foot"><div id="side-transport">' + transportSidebarHtml() + '</div><div id="side-presence">' + presenceHtml() + "</div>"
     + '<div style="margin-top:12px">' + esc(email) + '<br><a href="#" onclick="logout();return false">Sign out</a></div></div></aside>'
     + '<main class="main" id="main-content" tabindex="-1">' + topbar
@@ -687,6 +924,8 @@ function go(s) {
 function logout() {
   token = "";
   me = null;
+  myWorkspaces = [];
+  wsMenuOpen = false;
   presenceUsers = [];
   hasLiveMailbox = null;
   localStorage.removeItem("warmbly_token");
@@ -707,7 +946,7 @@ function skeletonHtml() {
     + '<div class="skeleton-card" aria-hidden="true"><div class="skeleton skeleton-line"></div><div class="skeleton skeleton-line mid"></div><div class="skeleton skeleton-line short"></div></div></div>';
 }
 function emptyState(title, desc, ctaLabel, ctaSection) {
-  return '<div class="empty-state"><div class="empty-icon" aria-hidden="true">+</div><h3>' + esc(title || "Nothing here yet") + "</h3>"
+  return '<div class="empty-state"><div class="empty-icon" aria-hidden="true">' + icon("inbox", 22) + '</div><h3>' + esc(title || "Nothing here yet") + "</h3>"
     + (desc ? "<p>" + esc(desc) + "</p>" : "")
     + (ctaLabel && ctaSection ? '<button class="btn" onclick="go(' + q(ctaSection) + ')">' + esc(ctaLabel) + "</button>" : "")
     + "</div>";
@@ -740,7 +979,7 @@ function pct(part, whole) {
   return (Math.round(part / whole * 1000) / 10) + "%";
 }
 function kpiCard(label, value, note, tone, onclick) {
-  var inner = '<span class="kpi-icon ' + esc(tone || "") + '" aria-hidden="true">' + esc(String(label || "?").slice(0, 1)) + "</span>"
+  var inner = '<span class="kpi-icon ' + esc(tone || "") + '" aria-hidden="true">' + icon(kpiIconName(label), 20) + "</span>"
     + '<span><span class="kpi-label">' + esc(label) + '</span><div class="kpi-value">' + esc(value) + "</div>"
     + (note ? '<div class="kpi-note">' + esc(note) + "</div>" : "") + "</span>";
   if (onclick) return '<button type="button" class="kpi" onclick="' + onclick + '">' + inner + "</button>";
@@ -748,21 +987,21 @@ function kpiCard(label, value, note, tone, onclick) {
 }
 function kpiRow(cards) { return '<div class="kpi-row">' + cards.join("") + "</div>"; }
 function searchBox(id, placeholder, value, oninput, clearFn) {
-  return '<div class="search-wrap"><span class="search-icon" aria-hidden="true">&#128269;</span>'
+  return '<div class="search-wrap"><span class="search-icon" aria-hidden="true">' + icon("search", 18) + '</span>'
     + '<input id="' + esc(id) + '" type="search" placeholder="' + esc(placeholder) + '" value="' + esc(value || "") + '" oninput="' + oninput + '" aria-label="' + esc(placeholder) + '">'
-    + '<button type="button" class="search-clear" title="Clear search" aria-label="Clear search" onclick="' + clearFn + '">&#215;</button>'
+    + '<button type="button" class="search-clear" title="Clear search" aria-label="Clear search" onclick="' + clearFn + '">' + icon("x", 14) + '</button>'
     + "</div>";
 }
 function filterChips(chips, clearAllFn) {
   if (!chips.length) return '<div class="filter-chips"></div>';
   return '<div class="filter-chips">' + chips.map(function (c) {
     return '<span class="filter-chip">' + esc(c.label)
-      + '<button type="button" title="Remove filter" aria-label="Remove filter ' + esc(c.label) + '" onclick="' + c.clear + '">&#215;</button></span>';
+      + '<button type="button" title="Remove filter" aria-label="Remove filter ' + esc(c.label) + '" onclick="' + c.clear + '">' + icon("x", 12) + '</button></span>';
   }).join("")
     + '<button type="button" class="clear-all" onclick="' + clearAllFn + '">Clear all</button></div>';
 }
 function emptyState(title, text, actionHtml) {
-  return '<div class="empty-state"><span class="kpi-icon" aria-hidden="true">' + esc(String(title || "?").slice(0, 1)) + "</span>"
+  return '<div class="empty-state"><span class="kpi-icon" aria-hidden="true">' + icon("inbox", 22) + "</span>"
     + "<h2>" + esc(title) + "</h2><p>" + esc(text) + "</p>" + (actionHtml || "") + "</div>";
 }
 function bulkBar(count, noun, actionsHtml, clearFn) {
@@ -808,7 +1047,7 @@ function runBulk(ids, fn, doneMsg) {
 }
 function closeForm() { el("modal-root").innerHTML = ""; }
 function openModal(title, bodyHtml, wide) {
-  el("modal-root").innerHTML = '<div class="modal-bg" onclick="if(event.target===this)closeForm()"><div class="modal' + (wide ? " modal-wide" : "") + '" role="dialog" aria-modal="true" aria-label="' + esc(title) + '"><div class="modal-head"><h2>' + esc(title) + '</h2><button class="icon-btn modal-close" onclick="closeForm()" aria-label="Close dialog">\u00D7</button></div><div id="form-error"></div>' + bodyHtml + "</div></div>";
+  el("modal-root").innerHTML = '<div class="modal-bg" onclick="if(event.target===this)closeForm()"><div class="modal' + (wide ? " modal-wide" : "") + '" role="dialog" aria-modal="true" aria-label="' + esc(title) + '"><div class="modal-head"><h2>' + esc(title) + '</h2><button class="icon-btn modal-close" onclick="closeForm()" aria-label="Close dialog">' + icon("x", 18) + '</button></div><div id="form-error"></div>' + bodyHtml + "</div></div>";
   setTimeout(function () {
     var first = document.querySelector(".modal input, .modal select, .modal textarea, .modal .modal-close");
     if (first) first.focus();
@@ -1024,7 +1263,7 @@ function renderLogin(error) {
       + '<button class="btn" style="width:100%;margin-top:20px" onclick="doLogin()">Sign in</button>'
       + '<p class="muted" style="margin-top:16px">Connect Gmail, Microsoft, or SMTP / IMAP mailboxes for live sending, warmup, and reply sync.</p>';
   }
-  el("app").innerHTML = '<div class="login-wrap"><div class="login-card"><div class="brand"><span class="flame">&#128293;</span>Warmbly</div>' + body + "</div></div>";
+  el("app").innerHTML = '<div class="login-wrap"><div class="login-card"><div class="brand"><span class="flame" aria-hidden="true">' + icon("flame", 20) + '</span>Warmbly</div>' + body + "</div></div>";
 }
 function setLoginMode(mode) { loginMode = mode; renderLogin(); }
 function afterAuth(data) {
@@ -1097,8 +1336,8 @@ function gettingStartedHtml(counts, mailboxes, events) {
   var next = steps.filter(function (s) { return !s.done; })[0];
   var cards = steps.map(function (s, i) {
     return '<button class="gs-step' + (s.done ? " done" : "") + '" onclick="go(' + q(s.section) + ')" aria-label="Step ' + (i + 1) + ": " + esc(s.title) + (s.done ? " (done)" : "") + '">'
-      + '<span class="gs-check" aria-hidden="true">' + (s.done ? "\\u2713" : String(i + 1)) + '</span><span><strong>' + esc(s.title) + "</strong><span>" + esc(s.desc) + "</span>"
-      + (s.done ? "" : '<span class="strong">' + esc(s.cta) + " \\u2192</span>") + "</span></button>";
+      + '<span class="gs-check" aria-hidden="true">' + (s.done ? icon("check", 14) : String(i + 1)) + '</span><span><strong>' + esc(s.title) + "</strong><span>" + esc(s.desc) + "</span>"
+      + (s.done ? "" : '<span class="strong">' + esc(s.cta) + " " + icon("arrow-right", 14) + "</span>") + "</span></button>";
   }).join("");
   return '<section class="card gs-card" aria-label="Getting started checklist"><div class="gs-head"><div>'
     + '<h2>Getting started</h2><p class="sub">' + (next
@@ -1837,7 +2076,7 @@ function viewContacts() {
         + '<td><button class="btn-ghost btn-sm" onclick="deleteSuppression(' + q(s.id) + ')">Remove</button></td></tr>';
     });
     shell(head("Contacts", "Everyone you reach out to, organized into lists.",
-      '<button class="btn" onclick="importContacts()">Import contacts</button><button class="btn-ghost" onclick="newContact()">Add contact</button><button class="btn-ghost" onclick="newList()">New list</button><button class="btn-ghost" onclick="newSuppression()">Suppress email</button>')
+      '<button class="btn" onclick="go(' + q("lead-import") + ')">Import CSV / XLSX</button><button class="btn-ghost" onclick="importContacts()">Import contacts</button><button class="btn-ghost" onclick="newContact()">Add contact</button><button class="btn-ghost" onclick="newList()">New list</button><button class="btn-ghost" onclick="go(' + q("suppression-lists") + ')">Suppression Lists</button><button class="btn-ghost" onclick="newSuppression()">Suppress email</button>')
       + kpiRow([
         kpiCard("Total contacts", contacts.length, contacts.length >= 300 ? "Showing the first 300 contacts" : "Across every list", ""),
         kpiCard("Active contacts", active, pct(active, contacts.length) + " of contacts. Select to filter.", "green", "setContactStatus('active')"),
@@ -2131,7 +2370,7 @@ function providerLabel(key) {
 }
 function providerChip(m) {
   var key = providerKey(m);
-  var initial = { google: "G", microsoft: "M", zoho: "Z", smtp: "@", other: "?" }[key];
+  var initial = { google: "G", microsoft: "M", zoho: "Z", smtp: icon("mail", 16), other: icon("mail", 16) }[key];
   return '<span class="provider-chip provider-' + key + '" title="' + esc(providerLabel(key)) + '">' + initial + "</span>";
 }
 function pctText(v) {
@@ -2225,10 +2464,10 @@ function viewMailboxes() {
 }
 function acctHeadActions() {
   return '<div class="acct-head-actions">'
-    + '<button class="btn-ghost" onclick="openProvidersTags()">Sender Providers &amp; Tags ▾</button>'
+    + '<button class="btn-ghost" onclick="openProvidersTags()">Sender Providers &amp; Tags ' + icon("chevron-down", 16) + '</button>'
     + '<button class="btn-gradient" onclick="acctShowAutomation()">Automation</button>'
     + '<button class="btn-ghost" onclick="go(' + q("provisioning") + ')">Buy DFY Inboxes</button>'
-    + '<button class="btn" onclick="providerPicker()">+ Add New Account</button></div>';
+    + '<button class="btn" onclick="providerPicker()">' + icon("plus", 16) + 'Add New Account</button></div>';
 }
 function refreshAccounts() {
   return Promise.all([
@@ -2276,7 +2515,7 @@ function renderAcctKpis() {
   var alerts = s.all.filter(function (m) { return m.state === "alert"; }).length;
   box.innerHTML = '<div class="kpi-row">'
     + '<button class="kpi kpi-btn" onclick="acctKpiFilter(' + q("") + ')"><div class="kpi-label">Total Accounts</div><div class="kpi-value">' + s.all.length + '</div><div class="kpi-note">Sender inboxes in this workspace</div></button>'
-    + '<div class="kpi"><div class="kpi-label">Total Domains <button class="icon-action" style="width:26px;height:26px;font-size:12px;vertical-align:middle" title="Copy all domains" aria-label="Copy all domains" onclick="copyAllDomains()">⧉</button></div><div class="kpi-value">' + domains.length + '</div><div class="kpi-note">' + esc(domains.slice(0, 3).join(", ") || "No domains yet") + (domains.length > 3 ? " and " + (domains.length - 3) + " more" : "") + "</div></div>"
+    + '<div class="kpi"><div class="kpi-label">Total Domains <button class="icon-action" style="width:26px;height:26px;font-size:12px;vertical-align:middle" title="Copy all domains" aria-label="Copy all domains" onclick="copyAllDomains()">' + icon("copy", 14) + '</button></div><div class="kpi-value">' + domains.length + '</div><div class="kpi-note">' + esc(domains.slice(0, 3).join(", ") || "No domains yet") + (domains.length > 3 ? " and " + (domains.length - 3) + " more" : "") + "</div></div>"
     + '<button class="kpi kpi-btn kpi-warmup" onclick="acctKpiFilter(' + q("warmup") + ')"><div class="kpi-label">Warmup</div><div class="kpi-value">' + warmup + '</div><div class="kpi-note">Accounts with warmup switched on</div></button>'
     + '<button class="kpi kpi-btn kpi-error" onclick="acctKpiFilter(' + q("error") + ')"><div class="kpi-label">Error</div><div class="kpi-value">' + errors + '</div><div class="kpi-note">Disconnected, quarantined, or failing tests</div></button>'
     + '<button class="kpi kpi-btn kpi-alert" onclick="acctKpiFilter(' + q("alert") + ')"><div class="kpi-label">Alert</div><div class="kpi-value">' + alerts + '</div><div class="kpi-note">Health, DNS, bounce, or deliverability warnings</div></button>'
@@ -2308,7 +2547,7 @@ function acctTagCounts() {
 function filterDropdown(id, label, options, selected, handler) {
   var count = selected.length;
   return '<div class="filter-wrap"><button class="btn-ghost" id="filter-btn-' + id + '" onclick="toggleFilterPanel(' + q(id) + ')">'
-    + esc(label) + (count ? " (" + count + ")" : "") + ' ▾</button>'
+    + esc(label) + (count ? " (" + count + ")" : "") + " " + icon("chevron-down", 16) + '</button>'
     + '<div class="filter-panel" id="filter-panel-' + id + '" style="display:none">'
     + (options.length ? options.map(function (o) {
         return '<label><input type="checkbox" value="' + esc(o[0]) + '"'
@@ -2382,7 +2621,7 @@ function renderAcctShellToolbarLabels() {
   [["warmup", "Warmup Status", s.warmup], ["status", "Account Status", s.status],
    ["providers", "Sender Providers", s.providers], ["tags", "Tags", s.tags]].forEach(function (f) {
     var btn = el("filter-btn-" + f[0]);
-    if (btn) btn.textContent = f[1] + (f[2].length ? " (" + f[2].length + ")" : "") + " ▾";
+    if (btn) btn.innerHTML = esc(f[1]) + (f[2].length ? " (" + f[2].length + ")" : "") + " " + icon("chevron-down", 16);
   });
 }
 function acctChipsHtml() {
@@ -2397,7 +2636,7 @@ function acctChipsHtml() {
   if (!chips.length) return "";
   return '<div class="filter-chips">' + chips.map(function (c) {
     return '<span class="filter-chip">' + esc(c[0])
-      + '<button class="icon-action" style="width:20px;height:20px;font-size:11px;border:0;background:transparent" aria-label="Remove filter" onclick="acctRemoveChip(' + q(c[1]) + "," + q(c[2]) + ')">✕</button></span>';
+      + '<button class="icon-action" style="width:20px;height:20px;font-size:11px;border:0;background:transparent" aria-label="Remove filter" onclick="acctRemoveChip(' + q(c[1]) + "," + q(c[2]) + ')">' + icon("x", 12) + '</button></span>';
   }).join("")
     + '<button class="btn-ghost btn-sm" onclick="acctClearFilters()">Clear all</button></div>';
 }
@@ -2465,7 +2704,7 @@ function dnsPillsHtml(m) {
 }
 function acctSortHeader(label, key, cls) {
   var s = acctState();
-  var arrow = s.sort === key ? (s.sortDir === 1 ? " ↑" : " ↓") : "";
+  var arrow = s.sort === key ? " " + icon(s.sortDir === 1 ? "arrow-up" : "arrow-down", 13) : "";
   return '<th class="sortable ' + (cls || "") + '" title="Sort by ' + esc(label.toLowerCase()) + '" onclick="acctSort(' + q(key) + ')">' + esc(label) + arrow + "</th>";
 }
 function acctSort(key) {
@@ -2497,7 +2736,7 @@ function acctRowHtml(m) {
     + '<input type="checkbox" aria-label="Active toggle for ' + esc(m.email) + '"' + (active ? " checked" : "")
     + ' onchange="acctToggleActive(' + q(m.id) + ', this.checked)"><span class="switch-track"></span></label> '
     + '<span class="status-label" title="' + esc(reasons.join(" ") || acctStatusLabel(m)) + '">' + esc(acctStatusLabel(m)) + "</span>"
-    + '<div class="acct-sub">' + (m.warmup_enabled ? "Warmup on" : "Warmup off") + "</div></td>"
+    + "</td>"
     + '<td><span class="counter">' + (m.campaign_sent_today || 0) + '</span> <span class="counter-limit">/ ' + (m.campaign_limit_today != null ? m.campaign_limit_today : (m.daily_cap || 0)) + "</span>"
     + '<div class="acct-sub">limit today</div></td>'
     + '<td><span class="counter">' + (m.warmup_sent_today || 0) + '</span> <span class="counter-limit">/ ' + (m.warmup_limit_today != null ? m.warmup_limit_today : 0) + "</span>"
@@ -2515,9 +2754,9 @@ function acctRowHtml(m) {
         ? m.tags.map(function (t) { return '<span class="tag-pill">' + esc(t) + "</span>"; }).join("")
         : '<span class="metric-none" title="No tags on this account">—</span>') + "</td>"
     + '<td><div class="row-actions">'
-    + '<button class="icon-action' + (m.warmup_enabled ? " on" : "") + '" title="' + (m.warmup_enabled ? "Warmup is on. Click to switch it off." : "Warmup is off. Click to switch it on.") + '" aria-label="Toggle warmup for ' + esc(m.email) + '" onclick="acctToggleWarmup(' + q(m.id) + ')">🔥</button>'
-    + '<button class="icon-action" title="View analytics" aria-label="View analytics for ' + esc(m.email) + '" onclick="openAcctDrawer(' + q(m.id) + "," + q("analytics") + ')">▦</button>'
-    + '<button class="icon-action" title="More actions" aria-label="More actions for ' + esc(m.email) + '" onclick="acctKebab(event,' + q(m.id) + ')">⋯</button>'
+    + '<button class="icon-action' + (m.warmup_enabled ? " on" : "") + '" title="' + (m.warmup_enabled ? "Warmup is on. Click to switch it off." : "Warmup is off. Click to switch it on.") + '" aria-label="Toggle warmup for ' + esc(m.email) + '" onclick="acctToggleWarmup(' + q(m.id) + ')">' + icon("flame", 18) + '</button>'
+    + '<button class="icon-action" title="View analytics" aria-label="View analytics for ' + esc(m.email) + '" onclick="openAcctDrawer(' + q(m.id) + "," + q("analytics") + ')">' + icon("chart", 18) + '</button>'
+    + '<button class="icon-action" title="More actions" aria-label="More actions for ' + esc(m.email) + '" onclick="acctKebab(event,' + q(m.id) + ')">' + icon("more", 18) + '</button>'
     + "</div>"
     + '<div class="acct-sub" style="margin-top:6px">Last test: ' + fmtDate(m.last_test_at) + (m.last_test_at ? (m.last_test_ok ? " (passed)" : " (failed)") : "")
     + "<br>Last sync: " + fmtDate(m.last_synced_at)
@@ -2542,7 +2781,7 @@ function updateAcctRegions() {
   if (!s.all.length) {
     html = '<div class="empty-state"><h3>No email accounts yet</h3>'
       + '<p class="sub">Connect your first sender inbox to start campaigns and warmup.</p>'
-      + '<div class="row" style="justify-content:center;margin-top:16px"><button class="btn" onclick="providerPicker()">+ Add New Account</button>'
+      + '<div class="row" style="justify-content:center;margin-top:16px"><button class="btn" onclick="providerPicker()">' + icon("plus", 16) + 'Add New Account</button>'
       + '<button class="btn-ghost" onclick="go(' + q("provisioning") + ')">Buy DFY Inboxes</button></div></div>';
   } else if (!rows.length) {
     html = '<div class="empty-state"><h3>No accounts match these filters</h3>'
@@ -3108,10 +3347,10 @@ function renderAcctDrawer() {
     + " " + (m.state === "error" ? badge("Error", "badge-red") : m.state === "alert" ? badge("Alert", "badge-amber") : badge("Healthy", "badge-green"))
     + "</div></div>"
     + '<div class="drawer-nav">'
-    + '<button class="icon-action" title="Previous account" aria-label="Previous account" onclick="acctDrawerStep(-1)">‹</button>'
+    + '<button class="icon-action" title="Previous account" aria-label="Previous account" onclick="acctDrawerStep(-1)">' + icon("chevron-left", 18) + '</button>'
     + '<span class="muted" style="align-self:center">' + (idx >= 0 ? (idx + 1) + " of " + rows.length : "") + "</span>"
-    + '<button class="icon-action" title="Next account" aria-label="Next account" onclick="acctDrawerStep(1)">›</button>'
-    + '<button class="icon-action" title="Close" aria-label="Close account details" onclick="acctDrawerClose()">✕</button>'
+    + '<button class="icon-action" title="Next account" aria-label="Next account" onclick="acctDrawerStep(1)">' + icon("chevron-right", 18) + '</button>'
+    + '<button class="icon-action" title="Close" aria-label="Close account details" onclick="acctDrawerClose()">' + icon("x", 18) + '</button>'
     + "</div></div>"
     + '<div id="drawer-confirm"></div>'
     + '<div class="segmented">'
@@ -3322,16 +3561,16 @@ function providerPicker() {
     ["google", "G", "Google / Gmail", "Connect Google Workspace or Gmail with OAuth, or an app password."],
     ["microsoft", "M", "Microsoft / Outlook", "Connect Microsoft 365 or Outlook with OAuth, or an app password."],
     ["smtp", "@", "SMTP / IMAP", "Any provider with SMTP sending and IMAP sync, using an app password."],
-    ["bulk", "⇪", "Bulk import / connect", "Import many SMTP / IMAP accounts at once from a CSV file."],
+    ["bulk", icon("upload", 18), "Bulk import / connect", "Import many SMTP / IMAP accounts at once from a CSV file."],
     ["zoho", "Z", "Zoho Mail", "Connect Zoho with its SMTP and IMAP servers pre-filled."],
-    ["dfy", "✉", "Buy DFY inboxes", "Order done-for-you domains and inboxes, set up with DNS and warmup."]
+    ["dfy", icon("mail", 18), "Buy DFY inboxes", "Order done-for-you domains and inboxes, set up with DNS and warmup."]
   ];
   openModal("Choose your email provider", '<p class="sub" style="margin-bottom:16px">Pick where this inbox lives. Warmup can start as soon as it connects, and credentials are encrypted and never shown again.</p>'
     + rows.map(function (r) {
         return '<button class="provider-row" onclick="chooseProvider(' + q(r[0]) + ')">'
           + '<span class="provider-chip provider-' + (r[0] === "bulk" || r[0] === "dfy" ? "other" : r[0]) + '">' + r[1] + "</span>"
           + "<span><strong>" + esc(r[2]) + '</strong><div class="acct-sub">' + esc(r[3]) + "</div></span>"
-          + '<span class="chev">›</span></button>';
+          + '<span class="chev" aria-hidden="true">' + icon("chevron-right", 18) + '</span></button>';
       }).join("")
     + '<div class="row" style="margin-top:8px"><button class="btn-ghost" onclick="closeForm()">Cancel</button></div>', true);
 }
@@ -3643,7 +3882,7 @@ function automationHtml() {
       + '<button class="btn-danger btn-sm" onclick="acctRuleDelete(' + q(rule.id) + ')">Delete</button></div></td></tr>';
   });
   var recent = s.triggers.slice(0, 10).map(function (t) {
-    return '<div class="kv"><span>' + esc(t.rule_name || "Automation rule") + " → " + esc(t.mailbox_email || "")
+    return '<div class="kv"><span>' + esc(t.rule_name || "Automation rule") + " " + icon("arrow-right", 14) + " " + esc(t.mailbox_email || "")
       + '<div class="muted">' + fmtDate(t.created_at) + "</div></span>"
       + '<span class="muted">' + esc(acctActionSummary(t.action || {})) + "</span></div>";
   }).join("");
@@ -4047,14 +4286,13 @@ function viewWarmup() {
     var warmupAccountRows = accounts.map(function (m) {
       return '<tr><td><div class="acct-identity">' + providerChip(m) + '<div><span class="strong">' + esc(m.email) + '</span>'
         + '<div class="acct-sub">' + esc(providerLabel(providerKey(m))) + " · " + esc(acctStatusLabel(m)) + "</div></div></div></td>"
-        + "<td>" + (m.warmup_enabled ? badge("Warmup on", "badge-green") : badge("Warmup off", "badge-gray"))
+        + '<td><button type="button" class="badge-toggle ' + (m.warmup_enabled ? "on" : "off") + '" title="' + (m.warmup_enabled ? "Warmup is on. Click to switch it off." : "Warmup is off. Click to switch it on.") + '" aria-label="Toggle warmup for ' + esc(m.email) + '" aria-pressed="' + (m.warmup_enabled ? "true" : "false") + '" onclick="acctToggleWarmup(' + q(m.id) + ')">' + icon("flame", 14) + (m.warmup_enabled ? "Warmup on" : "Warmup off") + "</button>"
         + '<div class="acct-sub">' + (m.pool_enrolled ? "In global pool" : "Not in global pool") + "</div></td>"
         + '<td><span class="counter">' + (m.warmup_sent_today || 0) + '</span> <span class="counter-limit">/ ' + (m.warmup_limit_today != null ? m.warmup_limit_today : 0) + "</span></td>"
         + "<td>" + metricHtml(m.deliverability_7d, 90, 80) + '<div class="acct-sub">' + (m.warmup_inbox_7d || 0) + " inbox · " + (m.warmup_spam_7d || 0) + " spam</div></td>"
         + "<td>" + metricHtml(m.reply_rate_7d, 2, 0.5) + "</td>"
         + "<td>" + dnsPillsHtml(m) + "</td>"
         + '<td><div class="row-actions">'
-        + '<button class="icon-action' + (m.warmup_enabled ? " on" : "") + '" title="Toggle warmup" aria-label="Toggle warmup for ' + esc(m.email) + '" onclick="acctToggleWarmup(' + q(m.id) + ')">🔥</button>'
         + '<button class="btn-ghost btn-sm" onclick="openAcctDrawer(' + q(m.id) + "," + q("settings") + ')">Warmup settings</button>'
         + '<button class="btn-ghost btn-sm" onclick="openAcctDrawer(' + q(m.id) + "," + q("analytics") + ')">Analytics</button>'
         + "</div></td></tr>";
@@ -4102,7 +4340,7 @@ function viewWarmup() {
       + '<h2 class="section-title" style="margin-top:4px">Account warmup health</h2>'
       + (warmupAccountRows.length
         ? '<div class="acct-table-wrap" style="margin-bottom:18px"><table class="acct-table"><thead><tr><th>Account</th><th>Warmup status</th><th>Warmup sent today</th><th>Deliverability 7d</th><th>Reply rate 7d</th><th>DNS</th><th>Actions</th></tr></thead><tbody>' + warmupAccountRows.join("") + "</tbody></table></div>"
-        : '<div class="card"><p class="muted" style="margin:0">Connect an email account to start warmup.</p><div class="row" style="margin-top:12px"><button class="btn" onclick="providerPicker()">+ Add New Account</button></div></div>')
+        : '<div class="card"><p class="muted" style="margin:0">Connect an email account to start warmup.</p><div class="row" style="margin-top:12px"><button class="btn" onclick="providerPicker()">' + icon("plus", 16) + 'Add New Account</button></div></div>')
       + '<div class="card"><div class="row"><div><h2 style="margin-bottom:4px">Global warmup pool</h2>'
       + '<p class="sub">Exchange warmup mail with mailboxes in other workspaces. Replies, rescues, and verification happen through live mailbox sync.</p></div>'
       + '<span class="spacer"></span><button class="btn" onclick="runPool()">Run pool now</button></div>'
@@ -4298,12 +4536,12 @@ function paintInboxPane() {
   var cls = ["interested", "not_interested", "out_of_office", "bounce", "unclassified"].map(function (c) {
     return '<option value="' + c + '"' + (m.classification === c ? " selected" : "") + ">" + c.replace(/_/g, " ") + "</option>";
   }).join("");
-  pane.innerHTML = '<div class="row"><span class="strong" style="font-size:17px">' + esc(m.subject || "(no subject)") + "</span>"
-    + '<span class="spacer"></span>' + statusBadge(m.classification || "unclassified") + "</div>"
+  pane.innerHTML = '<div class="row"><span class="strong" style="font-size:17px">' + esc(m.subject || "(no subject)") + "</span></div>"
     + '<p class="muted">From ' + esc(m.from_name || "") + " &lt;" + esc(m.from_email || "") + "&gt;"
     + (m.mailbox_email ? " · via " + esc(m.mailbox_email) : "") + " · " + fmtDate(m.received_at) + "</p>"
     + '<div class="msg"><div class="pre-wrap">' + esc(m.body || "") + "</div></div>"
-    + '<label>Classification</label><select class="inline-select" onchange="classify(' + q(m.id) + ',this.value)">' + cls + "</select>"
+    + '<div class="row" style="margin-top:14px"><label for="inbox-classification" style="margin:0">Classification</label>'
+    + '<select id="inbox-classification" class="badge-select cls-' + esc(m.classification || "unclassified") + '" aria-label="Classification" onchange="classify(' + q(m.id) + ',this.value)">' + cls + "</select></div>"
     + '<div class="row" style="margin-top:16px">'
     + '<button class="btn btn-sm" onclick="replyTo(' + q(m.id) + ')">Reply</button>'
     + '<button class="btn-ghost btn-sm" onclick="openMessage(' + q(m.id) + ')">Open</button>'
@@ -4742,21 +4980,79 @@ function viewSettings() {
 }
 
 function viewSettingsProfile() {
-  shell(head("Profile Settings", "Your account, appearance and password.")
-    + '<div class="card"><h2>Profile</h2>'
-    + '<div class="kv"><span>Name</span><span>' + esc(me ? (me.name || "Not set") : "") + "</span></div>"
-    + '<div class="kv"><span>Email</span><span>' + esc(me ? (me.email || "") : "") + "</span></div>"
-    + '<div class="kv"><span>Workspace</span><span>' + esc(me ? (me.org_name || "") : "") + "</span></div>"
-    + '<div class="kv"><span>Role</span><span>' + esc(me ? (me.role || "member") : "") + "</span></div>"
-    + '<p class="help">Notification email is your sign-in email. Choose which events notify you under Notifications.</p>'
-    + '<div class="row" style="margin-top:14px"><button class="btn-ghost" onclick="toggleDark()">Toggle dark mode</button>'
-    + '<button class="btn-ghost" onclick="go(' + q("settings-notifications") + ')">Notification preferences</button>'
-    + '<button class="btn-ghost" onclick="go(' + q("security") + ')">Two-factor and sessions</button></div></div>'
-    + '<div class="card"><h2>Change password</h2>'
-    + '<label>Current password</label><input id="pw-current" type="password" autocomplete="current-password">'
-    + '<label>New password</label><input id="pw-new" type="password" autocomplete="new-password">'
-    + '<label>Confirm new password</label><input id="pw-confirm" type="password" autocomplete="new-password">'
-    + '<div class="row" style="margin-top:16px"><button class="btn" onclick="changePassword()">Change password</button></div></div>');
+  loading("Profile Settings");
+  safe(api("/api/profile"), me).then(function (profile) {
+    if (profile && profile.id) me = profile;
+    var p = profile || me || {};
+    shell(head("Profile Settings", "Your account, profile picture, appearance and password.")
+      + '<div class="card"><h2>Profile picture</h2>'
+      + '<div class="profile-pic-row">' + avatarHtml(p, "avatar-lg")
+      + '<div style="flex:1;min-width:230px"><div class="strong">' + esc(p.name || p.email || "") + "</div>"
+      + '<div class="muted">' + esc(p.email || "") + " \u00B7 " + esc(p.role || "member")
+      + (p.org_name ? " in " + esc(p.org_name) : "") + "</div>"
+      + '<p class="help">Shown in the top bar and next to your name in member lists. '
+      + "PNG, JPEG, GIF or WebP, up to 2 MB. Without a picture, your initials are shown.</p>"
+      + '<label for="avatar-file">' + (p.has_avatar ? "Change picture" : "Upload a picture") + "</label>"
+      + '<input id="avatar-file" type="file" accept="image/png,image/jpeg,image/gif,image/webp">'
+      + '<div class="row" style="margin-top:12px"><button class="btn" onclick="uploadAvatar()">'
+      + (p.has_avatar ? "Save new picture" : "Upload picture") + "</button>"
+      + (p.has_avatar ? '<button class="btn-danger" onclick="removeAvatar()">Remove picture</button>' : "")
+      + "</div></div></div></div>"
+      + '<div class="card"><h2>Profile</h2>'
+      + '<label for="profile-name">Name</label><input id="profile-name" type="text" value="' + esc(p.name || "") + '" autocomplete="name">'
+      + '<div class="kv" style="margin-top:12px"><span>Email</span><span>' + esc(p.email || "") + "</span></div>"
+      + '<div class="kv"><span>Workspace</span><span>' + esc(p.org_name || "") + "</span></div>"
+      + '<div class="kv"><span>Role</span><span>' + esc(p.role || "member") + "</span></div>"
+      + '<p class="help">Notification email is your sign-in email. Choose which events notify you under Notifications.</p>'
+      + '<div class="row" style="margin-top:14px"><button class="btn" onclick="saveProfileName()">Save name</button>'
+      + '<button class="btn-ghost" onclick="toggleDark()">Toggle dark mode</button>'
+      + '<button class="btn-ghost" onclick="go(' + q("settings-notifications") + ')">Notification preferences</button>'
+      + '<button class="btn-ghost" onclick="go(' + q("security") + ')">Two-factor and sessions</button></div></div>'
+      + '<div class="card"><h2>Change password</h2>'
+      + '<label>Current password</label><input id="pw-current" type="password" autocomplete="current-password">'
+      + '<label>New password</label><input id="pw-new" type="password" autocomplete="new-password">'
+      + '<label>Confirm new password</label><input id="pw-confirm" type="password" autocomplete="new-password">'
+      + '<div class="row" style="margin-top:16px"><button class="btn" onclick="changePassword()">Change password</button></div></div>');
+  }).catch(function (e) { failView("Profile Settings", e); });
+}
+function uploadAvatar() {
+  var input = el("avatar-file");
+  var file = input && input.files && input.files[0];
+  if (!file) { toast("Choose an image first.", "error"); return; }
+  var allowed = ["image/png", "image/jpeg", "image/gif", "image/webp"];
+  if (allowed.indexOf(file.type) < 0) {
+    toast("Profile pictures must be PNG, JPEG, GIF or WebP images.", "error");
+    return;
+  }
+  if (file.size > 2 * 1024 * 1024) {
+    toast("Profile pictures can be at most 2 MB. Resize the image and try again.", "error");
+    return;
+  }
+  var form = new FormData();
+  form.append("file", file);
+  apiUpload("/api/profile/avatar", form).then(function (profile) {
+    me = profile;
+    toast("Profile picture updated.", "success");
+    render();
+  }).catch(function (e) { toast(e.message || e, "error"); });
+}
+function removeAvatar() {
+  confirmModal("Remove profile picture?",
+    "Your initials will be shown in the top bar and member lists instead.",
+    "Remove picture", function () {
+      return api("/api/profile/avatar", { method: "DELETE" }).then(function (profile) {
+        me = profile;
+        toast("Profile picture removed.", "success");
+        render();
+      });
+    });
+}
+function saveProfileName() {
+  api("/api/profile", { method: "PATCH", body: { name: val("profile-name") } }).then(function (profile) {
+    me = profile;
+    toast("Name saved.", "success");
+    render();
+  }).catch(function (e) { toast(e.message || e, "error"); });
 }
 
 function viewSettingsBilling() {
@@ -4796,7 +5092,10 @@ function viewSettingsMembers() {
       var options = roles.map(function (role) {
         return '<option value="' + esc(role) + '"' + (m.role === role ? " selected" : "") + ">" + esc(role) + "</option>";
       }).join("");
-      return '<tr><td><span class="strong">' + esc(m.name || m.email) + '</span><div class="muted">' + esc(m.email) + "</div></td>"
+      return '<tr><td><div class="member-cell">' + avatarHtml(m, "avatar-sm")
+        + '<div><span class="strong">' + esc(m.name || m.email) + '</span>'
+        + (m.is_current_user ? ' <span class="muted">(you)</span>' : "")
+        + '<div class="muted">' + esc(m.email) + "</div></div></div></td>"
         + '<td><select class="inline-select" aria-label="Role for ' + esc(m.email) + '" onchange="changeMemberRole(' + q(m.id) + ',this.value)">' + options + "</select></td>"
         + '<td class="muted">' + fmtDate(m.created_at) + "</td>"
         + '<td><button class="btn-danger btn-sm" onclick="removeMember(' + q(m.id) + ')">Remove</button></td></tr>';
@@ -4805,7 +5104,7 @@ function viewSettingsMembers() {
       var state = inv.accepted_at ? badge("Accepted", "badge-green")
         : (inv.expires_at && new Date(inv.expires_at) < new Date() ? badge("Expired", "badge-red") : badge("Pending", "badge-amber"));
       return "<tr><td>" + esc(inv.email) + "</td><td>" + badge(inv.role || "member", "badge-blue") + "</td><td>" + state
-        + '</td><td class="muted">' + (inv.accepted_at ? "Accepted " + fmtDate(inv.accepted_at) : "Expires " + fmtDate(inv.expires_at)) + "</td></tr>";
+        + '</td><td class="muted">' + fmtDate(inv.accepted_at || inv.expires_at) + "</td></tr>";
     });
     shell(head("Members", "Invite teammates with the role they need. Admins manage settings and members; members work in campaigns, leads and inbox.")
       + '<div class="card"><h2>Members and invites</h2>'
@@ -4875,34 +5174,40 @@ function testPushNotification() {
 function viewSettingsWorkspaces() {
   loading("Workspaces");
   Promise.all([
-    safe(api("/api/workspaces"), []), safe(api("/api/workspaces/usage"), { workspaces: [] }),
-    safe(api("/api/agency/switcher"), { workspaces: [] })
+    safe(api("/api/me/workspaces"), { workspaces: [], can_create: true }),
+    safe(api("/api/workspaces/usage"), { workspaces: [] })
   ]).then(function (r) {
-    var owned = listOf(r[0]);
+    var payload = r[0] || {};
+    var mine = payload.workspaces || [];
+    myWorkspaces = mine;
     var usage = listOf(r[1]);
-    var switcher = listOf(r[2]);
     var usageById = {};
     usage.forEach(function (w) { usageById[w.workspace_id || w.id] = w; });
-    var rows = owned.map(function (w) {
+    var rows = mine.map(function (w) {
       var id = w.workspace_id || w.id;
-      var u = (usageById[id] && usageById[id].usage) || {};
-      var current = me && (me.org_id === id || me.org_name === w.name);
-      return '<tr><td><span class="strong">' + esc(w.name) + "</span>" + (current ? ' <span class="muted">(current)</span>' : "")
-        + '</td><td>' + esc(u.mailboxes || 0) + " mailboxes</td><td>" + esc(u.contacts || 0) + " contacts</td><td>"
-        + esc(u.active_campaigns || 0) + " active campaigns</td><td>" + esc(u.sends || 0) + " sends</td>"
-        + '<td class="muted">' + fmtDate(w.created_at) + "</td>"
-        + '<td><div class="row-tight"><button class="btn-ghost btn-sm" onclick="renameWorkspace(' + q(id) + "," + q(w.name) + ')">Rename</button>'
-        + '<button class="btn-ghost btn-sm" onclick="workspaceImpact(' + q(id) + ')">On / off</button>'
-        + '<button class="btn-ghost btn-sm" onclick="connectLink(' + q(id) + ')">Mailbox connect link</button></div></td></tr>';
+      var u = (usageById[id] && usageById[id].usage) || null;
+      var actions = "";
+      if (w.current) actions += badge("Current workspace", "badge-green") + " ";
+      else if (w.can_switch) actions += '<button class="btn btn-sm" onclick="switchWorkspace(' + q(id) + ')">Switch</button> ';
+      if (w.can_rename) actions += '<button class="btn-ghost btn-sm" onclick="renameWorkspace(' + q(id) + "," + q(w.name) + ')">Rename</button> ';
+      if (w.can_rename) actions += '<button class="btn-ghost btn-sm" onclick="workspaceImpact(' + q(id) + ')">On / off</button> '
+        + '<button class="btn-ghost btn-sm" onclick="connectLink(' + q(id) + ')">Mailbox connect link</button>';
+      return '<tr><td><span class="strong">' + esc(w.name) + "</span>"
+        + (w.status === "off" ? ' <span class="muted">(turned off)</span>' : "")
+        + "</td><td>" + badge(String(w.role || "member"), w.role === "owner" ? "badge-blue" : "badge-gray")
+        + (w.kind && w.kind !== "workspace" ? '<div class="muted">' + esc(String(w.kind).replace(/_/g, " ")) + " workspace</div>" : "")
+        + "</td><td>" + (u ? esc(u.mailboxes || 0) + " mailboxes \u00B7 " + esc(u.contacts || 0) + " contacts \u00B7 "
+            + esc(u.active_campaigns || 0) + " active campaigns \u00B7 " + esc(u.sends || 0) + " sends"
+          : '<span class="muted">Switch in to see usage</span>')
+        + '</td><td class="muted">' + fmtDate(w.created_at) + "</td>"
+        + '<td><div class="row-tight">' + actions + "</div></td></tr>";
     });
-    var switchRows = switcher.map(function (w) {
-      return '<tr><td><span class="strong">' + esc(w.name) + "</span></td><td>" + badge(String(w.kind || "workspace").replace(/_/g, " "), "badge-gray") + "</td></tr>";
-    });
-    shell(head("Workspaces", "Workspaces you own, their usage, and the client workspaces you can switch to.",
-      '<button class="btn" onclick="provisionWorkspaceForm()">New workspace</button> <button class="btn-ghost" onclick="go(' + q("agency") + ')">Client access</button>')
-      + table(["Workspace", "Mailboxes", "Contacts", "Campaigns", "Sends", "Created", "Actions"], rows)
-      + '<h2 class="section-title">Workspaces you can switch to</h2>'
-      + table(["Workspace", "Kind"], switchRows)
+    shell(head("Workspaces", "Every workspace your login can open, with your role in each. Switching re-scopes campaigns, contacts, mailboxes and settings to that workspace only.",
+      (payload.can_create === false ? "" : '<button class="btn" onclick="createWorkspacePrompt()">New workspace</button> ')
+      + '<button class="btn-ghost" onclick="provisionWorkspaceForm()">Provision client workspace</button> '
+      + '<button class="btn-ghost" onclick="go(' + q("agency") + ')">Client access</button>')
+      + table(["Workspace", "Your role", "Usage", "Created", "Actions"], rows,
+        { title: "No workspaces yet", desc: "Create your first workspace to get started." })
       + '<div id="agency-workspaces"></div>');
     if (window.renderAgencyWorkspaces) window.renderAgencyWorkspaces(el("agency-workspaces"));
   }).catch(function (e) { failView("Workspaces", e); });
@@ -4924,9 +5229,13 @@ function provisionWorkspaceForm() {
   }, "Create workspace");
 }
 function renameWorkspace(id, name) {
+  closeWorkspaceMenu();
   openForm("Rename workspace", [{ name: "name", label: "Workspace name", value: name }], function (d) {
-    return api("/api/workspaces/" + id, { method: "PATCH", body: { name: d.name } })
-      .then(function () { toast("Workspace renamed.", "success"); });
+    return api("/api/me/workspaces/" + id, { method: "PATCH", body: { name: d.name } })
+      .then(function (r) {
+        if (me && me.org_id === id && r && r.name) me.org_name = r.name;
+        toast("Workspace renamed to " + ((r && r.name) || d.name) + ".", "success");
+      });
   }, "Save name");
 }
 
@@ -4964,7 +5273,8 @@ function viewSettingsBlocklist() {
     shell(head("Block List", "Blocked emails and domains are skipped at campaign launch and cancelled at send time, so they are never emailed. Blocking also cancels already-queued sends.",
       '<button class="btn" onclick="addBlockEntry()">Block email or domain</button> '
       + '<button class="btn-ghost" onclick="importBlocklist()">Import</button> '
-      + '<button class="btn-ghost" onclick="exportBlocklist()">Export CSV</button>')
+      + '<button class="btn-ghost" onclick="exportBlocklist()">Export CSV</button> '
+      + '<button class="btn-ghost" onclick="go(' + q("suppression-lists") + ')">Suppression Lists</button>')
       + '<div class="card"><label>Search the block list</label>'
       + '<input id="block-search" type="search" placeholder="Search by email, domain, reason or source" oninput="filterBlockRows()">'
       + '<label>Check an address</label><div class="copy-row"><input id="block-check-email" type="email" placeholder="person@company.com">'
