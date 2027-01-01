@@ -9,6 +9,7 @@ import { UI_HTML } from "./ui.js";
 import { sendMessage } from "./transport/index.js";
 import { blobBackend, putBody } from "./blobs.js";
 import { cancelPendingForContact } from "./sequence.js";
+import { findBlock } from "./blocklist.js";
 
 export { WorkspaceRoom };
 
@@ -856,6 +857,8 @@ async function handleAPI(req, env, url, seg) {
       if (!msg) return fail("Message not found", 404);
       const { body: replyBody } = await bodyJSON(req);
       if (!replyBody) return fail("Reply body is required");
+      const blockedReply = await findBlock(one, env, orgId, msg.from_email);
+      if (blockedReply) return fail("This " + blockedReply.kind + " is on your Block List, so the reply was not sent. Remove it in Settings > Block List to reply.", 409);
       const id = uid();
       const mailbox = msg.mailbox_id ? await one(env, `SELECT * FROM mailboxes WHERE id=? AND org_id=?`, msg.mailbox_id, orgId) : null;
       let status = "recorded_simulated", transport = "simulated";
