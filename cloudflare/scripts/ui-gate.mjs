@@ -31,6 +31,29 @@ const tabPairs = tabsMatch ? [...tabsMatch[0].matchAll(/\["([a-z-]+)",\s*"([^"]+
 check("exactly 6 top-level tabs", tabPairs.length === 6, tabPairs.map((t) => t[0]).join(",") || "none found");
 check("tab ids and labels", JSON.stringify(tabPairs) === JSON.stringify(EXPECTED_TABS), JSON.stringify(tabPairs));
 check("sidebar renders from TABS only", html.includes("TABS.map(") && !html.includes("NAV.splice") && !html.includes("var NAV"));
+// Iconography: one consistent SVG set, conventional distinct icon per tab,
+// icon + text label (rail labeled by default), tooltip + aria-label, and no
+// emoji/font-glyph icons anywhere in the shell.
+const EXPECTED_ICONS = { dashboard: "grid", campaigns: "send", leads: "users", inbox: "inbox", mailboxes: "mail", settings: "settings" };
+const iconsMatch = html.match(/var TAB_ICONS = \{([^}]*)\};/);
+const tabIcons = {};
+if (iconsMatch) for (const m of iconsMatch[1].matchAll(/(\w+): "([a-z-]+)"/g)) tabIcons[m[1]] = m[2];
+check("nav icons conventional and distinct", JSON.stringify(tabIcons) === JSON.stringify(EXPECTED_ICONS), JSON.stringify(tabIcons));
+check("inbox icon distinct from mailboxes icon", tabIcons.inbox !== tabIcons.mailboxes);
+check("single SVG icon set (stroke 1.8, currentColor, 20px nav)",
+  html.includes("var ICON_PATHS = {") && html.includes('stroke-width="1.8"')
+  && html.includes('stroke="currentColor"') && html.includes('icon(TAB_ICONS[t[0]] || "grid", 20)'));
+check("nav items render icon + label with tooltip and aria-label",
+  html.includes('class="nav-label"') && html.includes("data-nav-icon=")
+  && html.includes('title="\' + esc(t[1])') && html.includes('aria-label="\' + esc(t[1])'));
+check("rail labeled by default on wide screens", html.includes("window.innerWidth > 768") && html.includes('saved === "0"'));
+for (const glyph of ["\u{1F514}", "\u{1F525}", "\u{1F50D}", "☺", "✉", "▦", "⋯", "⧉", "⇪", "▾"]) {
+  check("no emoji/glyph icon " + glyph.codePointAt(0).toString(16), !html.includes(glyph));
+}
+// Classification is one badge-styled dropdown, never badge + duplicate select.
+check("classification single badge-select control",
+  html.includes('class="badge-select cls-') && html.includes('id="inbox-classification"')
+  && html.includes("select.badge-select.cls-interested"));
 for (const re of [/Freemium/i, /Upgrade Now/i, /upgrade to (unlock|access)/i, /pricing modal/i,
   /business plan required/i, /plan required to (use|access|unlock)/i, /unlock this feature/i,
   /your plan (has )?ended/i, /subscribe to (use|access|unlock)/i]) {
@@ -63,7 +86,7 @@ check("sub-navigation rendered in shell", html.includes("subnavHtml()") && html.
 const EXPECTED_GROUPS = {
   dashboard: ["dashboard", "analytics", "benchmarks", "credits"],
   campaigns: ["campaigns", "campaign-tools", "templates", "automations", "lifecycle", "dialer", "voice-chat"],
-  leads: ["contacts", "prospects", "lead-finder", "tags-labels", "visitors", "crm"],
+  leads: ["contacts", "lead-import", "suppression-lists", "prospects", "lead-finder", "tags-labels", "visitors", "crm"],
   inbox: ["inbox", "unibox", "copilot"],
   mailboxes: ["mailboxes", "warmup", "mailbox-fleet", "deliverability", "deliverability-pro", "provisioning"],
   settings: ["settings", "settings-billing", "settings-profile", "settings-workspaces", "settings-account-keys", "agency", "settings-notifications", "settings-members", "settings-blocklist", "settings-workspace-keys", "webhooks", "settings-integrations", "settings-labels", "settings-tags", "settings-fields", "settings-deliverability", "settings-dfy", "developer", "developers", "security", "enterprise-sso", "settings-system"],
@@ -80,7 +103,7 @@ for (const [tab, sections] of Object.entries(EXPECTED_GROUPS)) {
   check("tab group " + tab, JSON.stringify(groups[tab] || []) === JSON.stringify(sections), (groups[tab] || []).join(",") || "missing");
 }
 const allSections = Object.values(groups).flat();
-check("48 sections, each exactly once", allSections.length === 48 && new Set(allSections).size === 48, allSections.length + " sections");
+check("50 sections, each exactly once", allSections.length === 50 && new Set(allSections).size === 50, allSections.length + " sections");
 for (const section of ["tags-labels","campaign-tools","mailbox-fleet","deliverability-pro","unibox","copilot","prospects","analytics","agency","credits","security","developer","developers","webhooks","provisioning","lead-finder","dialer","visitors","voice-chat","enterprise-sso","lifecycle","templates","benchmarks"]) {
   check("section registered: " + section, html.includes('"' + section + '"'));
 }
