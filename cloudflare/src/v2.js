@@ -451,8 +451,10 @@ export function createV2(deps) {
     }
     return convoCache.get(key);
   }
-  async function processWarmupTasks(env, limit = 100) {
-    const due = await all(env, `SELECT * FROM warmup_tasks WHERE status='queued' AND task_date<=? ORDER BY created_at LIMIT ?`, today(), limit);
+  async function processWarmupTasks(env, limit = 50) {
+    // Global-pool tasks (pool_id NULL) first: cross-customer exchange is the
+    // point of the pool; per-org pool tasks drain over subsequent cron runs.
+    const due = await all(env, `SELECT * FROM warmup_tasks WHERE status='queued' AND task_date<=? ORDER BY pool_id IS NOT NULL, created_at LIMIT ?`, today(), limit);
     let sent = 0, simulated = 0, failed = 0;
     for (const task of due) {
       const claim = await run(env, `UPDATE warmup_tasks SET status='sending' WHERE id=? AND status='queued'`, task.id);
@@ -482,7 +484,7 @@ export function createV2(deps) {
           status, nowISO(), result.provider_message_id || null, bodyKey, task.id);
         await run(env, `UPDATE mailboxes SET sends_total=sends_total+1, updated_at=? WHERE id=?`, nowISO(), from.id);
         if (result.simulated) simulated++; else sent++;
-        await emit(env, from.org_id, "warmup_activity", { task_id: task.id, status });
+        if (!result.simulated) await emit(env, from.org_id, "warmup_activity", { task_id: task.id, status });
       } else {
         await run(env, `UPDATE warmup_tasks SET status='failed', error=? WHERE id=?`, String(result.error || "Send failed").slice(0, 500), task.id);
         if (result.bounce) {
