@@ -447,7 +447,9 @@ test("oauth: discovery, register, PKCE authorize/token, refresh, revoke", async 
 
 // ---------------------------------------------------------------- S28 ----
 test("connectors: registry order, gates, encrypted token, mocked contracts", async () => {
-  assert.equal(CONNECTORS.length, 18);
+  assert.equal(CONNECTORS.length, 22);
+  assert.deepEqual(CONNECTORS.filter((c) => c.category === "ai").map((c) => c.id),
+    ["openai", "anthropic", "gemini", "deepseek"], "BYO AI key connectors");
   assert.deepEqual(CONNECTORS.slice(0, 4).map((c) => c.id),
     ["gohighlevel", "calendly", "google-sheets", "clay"]);
   assert.ok(VIDEO_MERGE_FIELDS.some((f) => f.field === "sendspark_video_url"));
