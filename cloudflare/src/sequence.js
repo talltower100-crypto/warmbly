@@ -220,7 +220,7 @@ export async function scheduleFollowUp(env, deps, { send, campaign, steps } = {}
     }
     // Block List (email or domain) also stops follow-up scheduling; the
     // send-time check in deliverSend remains the final guard.
-    if (!suppressed && (await findBlock(deps.one, env, orgId, send.to_email))) suppressed = true;
+    if (!suppressed && (await findBlock(deps.one, env, orgId, send.to_email, { campaignId }))) suppressed = true;
   }
   if (contactId) {
     const contact = await deps.one(
