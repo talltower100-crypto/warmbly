@@ -122,13 +122,14 @@ export function applySendingWindow(date, { windowStart, windowEnd, timezone } = 
 
 // When the next step should send: sentAt + step delay, clamped into the
 // campaign's sending window. -> ISO string
-export function nextStepAt({ sentAt, step, campaign } = {}) {
+export function nextStepAt({ sentAt, step, campaign, lead } = {}) {
   const base = new Date(sentAt).getTime();
   const due = new Date((Number.isFinite(base) ? base : Date.now()) + stepDelayMs(step));
+  const useLeadTz = campaign?.send_in_lead_local_time && lead?.timezone;
   return applySendingWindow(due, {
     windowStart: campaign?.send_window_start,
     windowEnd: campaign?.send_window_end,
-    timezone: campaign?.timezone,
+    timezone: useLeadTz ? lead.timezone : campaign?.timezone,
   }).toISOString();
 }
 
@@ -266,7 +267,9 @@ export async function scheduleFollowUp(env, deps, { send, campaign, steps } = {}
   if (existing) return { scheduled: false, reason: "already_scheduled" };
 
   const now = deps.nowISO();
-  const scheduledAt = nextStepAt({ sentAt: send.sent_at || now, step: next, campaign });
+  const leadRow = await deps.one(env,
+    `SELECT timezone FROM contacts WHERE id = ? AND org_id = ?`, contactId, orgId).catch(() => null);
+  const scheduledAt = nextStepAt({ sentAt: send.sent_at || now, step: next, campaign, lead: leadRow });
   const sendId = deps.uid();
   await deps.run(
     env,

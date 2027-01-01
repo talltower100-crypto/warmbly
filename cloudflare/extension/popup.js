@@ -1,8 +1,9 @@
 // Warmbly Lead Capture — popup.
 // Flow: read visible fields from the active tab (content.js), let the user
 // review/edit, then save through the Warmbly API with their API key:
-//   GET  /api/lists, GET /api/campaigns   (destination picker)
+//   GET  /api/lists, GET /api/campaigns, GET /api/global-lists (picker)
 //   POST /api/contacts/import { contacts: [...], list_id? }
+//   POST /api/chrome-extension/quick-action (global list destination)
 // A campaign destination saves into that campaign's list when it has one.
 (function () {
   var DEFAULT_BASE = "https://warmbly.talltower100.workers.dev";
@@ -83,12 +84,19 @@
     Promise.all([
       api(cfg, "/api/lists").catch(function () { return []; }),
       api(cfg, "/api/campaigns").catch(function () { return []; }),
+      api(cfg, "/api/global-lists").catch(function () { return []; }),
     ]).then(function (results) {
       var select = el("destination");
       (results[0] || []).forEach(function (list) {
         var option = document.createElement("option");
         option.value = "list:" + list.id;
         option.textContent = "List: " + list.name;
+        select.appendChild(option);
+      });
+      (results[2] || []).forEach(function (list) {
+        var option = document.createElement("option");
+        option.value = "global:" + list.id;
+        option.textContent = "Global list: " + list.name;
         select.appendChild(option);
       });
       (results[1] || []).forEach(function (campaign) {
@@ -119,6 +127,14 @@
     status("Saving...", "");
     settings().then(function (cfg) {
       if (!cfg.api_key) throw new Error("Add your Warmbly API key in connection settings first.");
+      if (destination.indexOf("global:") === 0) {
+        return api(cfg, "/api/chrome-extension/quick-action", {
+          method: "POST",
+          body: { action: "save_to_global_list", global_list_id: destination.slice(7), lead: lead },
+        }).then(function (r) {
+          return { imported: r.created ? 1 : 0, skipped: r.matched_existing ? 1 : 0 };
+        });
+      }
       return api(cfg, "/api/contacts/import", {
         method: "POST",
         body: { contacts: [lead], list_id: listId || undefined },

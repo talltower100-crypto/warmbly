@@ -155,6 +155,28 @@ export async function findBlock(one, env, orgId, email, opts = {}) {
       workspace_wide: !!listed.workspace_wide,
     };
   }
+  const global = await one(
+    env,
+    `SELECT g.id, g.kind, g.value, g.reason, g.source, g.scope
+       FROM global_blocklist g
+      WHERE (g.org_id=? OR g.owner_org_id=? OR g.owner_org_id IN
+              (SELECT agency_org_id FROM organizations WHERE id=? AND agency_org_id IS NOT NULL))
+        AND ((g.kind='email' AND lower(g.value)=?) OR (g.kind='domain' AND lower(g.value)=?))
+      LIMIT 1`,
+    orgId, orgId, orgId, to, domain,
+  ).catch(() => null);
+  if (global) {
+    return {
+      blocked: true,
+      kind: global.kind,
+      value: global.kind === "domain" ? domain : to,
+      reason: global.reason || null,
+      source: global.source || "global_blocklist",
+      store: "global_blocklist",
+      scope: global.scope || "workspace",
+      id: global.id,
+    };
+  }
   return null;
 }
 
@@ -189,6 +211,12 @@ export async function loadBlockSet(all, env, orgId, opts = {}) {
   }
   const entries = await all(env, `SELECT kind, value FROM blocklist WHERE org_id=?`, orgId).catch(() => []);
   for (const row of entries || []) add(blockEmails, blockDomains, row.kind, row.value);
+  const globalEntries = await all(env,
+    `SELECT kind, value FROM global_blocklist
+      WHERE org_id=? OR owner_org_id=? OR owner_org_id IN
+        (SELECT agency_org_id FROM organizations WHERE id=? AND agency_org_id IS NOT NULL)`,
+    orgId, orgId, orgId).catch(() => []);
+  for (const row of globalEntries || []) add(blockEmails, blockDomains, row.kind, row.value);
 
   // Applicable suppression lists: workspace-wide always; campaign-scoped
   // only for the given campaign and its subsequence ancestors.

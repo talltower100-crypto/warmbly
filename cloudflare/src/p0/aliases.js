@@ -217,6 +217,33 @@ export const RESOURCES = [
     A("sync", "POST", "/integrations/sync/{provider}", { live: true }),
     A("test", "POST", "/settings/test/{provider}", { live: true }),
   ] },
+  { key: "icp", singular: "icp-profile", toolset: "leads", table: "icp_profiles", crud: ["list","create","get","update","delete"], actions: [
+    A("generate", "POST", "/icp/generate"), A("default", "POST"), A("score", "POST", null, { read: true }),
+  ] },
+  { key: "lead-suggestions", singular: "lead-suggestion", toolset: "leads", table: "lead_suggestions", crud: ["list","get"], actions: [
+    A("generate", "POST", "/lead-suggestions/generate"), A("accept", "POST"), A("dismiss", "POST"),
+    A("restore", "POST"), A("feedback", "POST"),
+  ] },
+  { key: "playbooks", singular: "playbook", toolset: "campaigns", table: "sales_playbooks", crud: ["list","create","get","update","delete"], actions: [
+    A("duplicate", "POST"), A("generate", "POST", "/playbooks/generate"),
+    A("save-draft", "POST", "/playbooks/save-draft"),
+  ] },
+  { key: "sales-intel", singular: "sales-intel-company", toolset: "leads", crud: [], actions: [
+    A("companies", "GET", "/sales-intel/companies", { read: true }),
+    A("add-company", "POST", "/sales-intel/companies"),
+    A("variables", "GET", "/sales-intel/variables", { read: true }),
+    A("providers", "GET", "/sales-intel/providers", { read: true }),
+  ] },
+  { key: "global-lists", singular: "global-list", toolset: "leads", table: "pp_global_lists", crud: ["list","create","get","update","delete"], actions: [
+    A("merge", "POST"), A("export", "GET", null, { read: true }),
+  ] },
+  { key: "lead-timezones", singular: "lead-timezone", toolset: "leads", crud: [], actions: [
+    A("coverage", "GET", "/lead-timezones/coverage", { read: true }),
+    A("detect", "POST", "/lead-timezones/detect", { read: true }),
+    A("backfill", "POST", "/lead-timezones/backfill"),
+    A("analytics", "GET", "/lead-timezones/analytics", { read: true }),
+  ] },
+
 ];
 
 const CRUD = {

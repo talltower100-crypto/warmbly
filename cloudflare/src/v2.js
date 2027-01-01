@@ -13,6 +13,8 @@ import { notifySlack, testIntegration, syncHubSpot, syncPipedrive } from "./inte
 import { blobBackend, putBlob, getBlob, deleteBlob, putBody, getBody, migrateBodies, blobKey } from "./blobs.js";
 import { scheduleFollowUp, cancelPendingForContact, scheduleSlot, applySendingWindow } from "./sequence.js";
 import { findBlock, loadBlockSet } from "./blocklist.js";
+import { selectMailboxForRecipient } from "./p0/checklist-plus.js";
+import { nextLeadSendTime } from "./p0/lead-timezone.js";
 import { expandSpintax } from "./p0/copy.js";
 import { ensureMembership, presentProfile, avatarUrlFor, initialsFor, validateWorkspaceName } from "./account.js";
 
@@ -397,17 +399,47 @@ export function createV2(deps) {
       const row = await one(env, `SELECT COUNT(*) AS n FROM scheduled_sends WHERE mailbox_id=? AND substr(scheduled_at,1,10)=? AND status IN ('queued','sending','sent','simulated_sent')`, m.id, today());
       slots.push({ mailbox: m, usedToday: row?.n || 0 });
     }
+    const freeze = await one(env,
+      `SELECT ends_at FROM freeze_windows WHERE org_id=? AND enabled=1
+         AND (scope='workspace' OR campaign_id=?) AND starts_at<=? AND ends_at>?
+       ORDER BY ends_at DESC LIMIT 1`,
+      orgId, campaign.id, nowISO(), nowISO()).catch(() => null);
     let scheduled = 0;
     for (let i = 0; i < eligible.length; i++) {
-      const slot = slots[i % slots.length];
+      const contact = eligible[i];
+      let slot = slots[i % slots.length];
+      if (campaign.esp_matching_mode && campaign.esp_matching_mode !== "off") {
+        try {
+          const pick = selectMailboxForRecipient({ recipientEmail: contact.email,
+            mailboxes: slots.map((x) => ({ ...x.mailbox, used_today: x.usedToday })),
+            mode: campaign.esp_matching_mode });
+          const found = pick && slots.find((x) => x.mailbox.id === (pick.mailbox_id || pick.id || (pick.mailbox && pick.mailbox.id)));
+          if (found) slot = found;
+        } catch {}
+      }
       const cap = Math.min(slot.mailbox.daily_cap || 50, campaign.daily_cap || 50);
       const spacing = Math.max(slot.mailbox.spacing_minutes || 10, campaign.spacing_minutes || 10);
       let at = new Date(scheduleSlot({ now: new Date(), usedToday: slot.usedToday, dailyCap: cap, spacingMinutes: spacing }));
-      at = applySendingWindow(at, { windowStart: campaign.send_window_start, windowEnd: campaign.send_window_end, timezone: campaign.timezone });
-      const contact = eligible[i];
-      await run(env, `INSERT INTO scheduled_sends (id, org_id, campaign_id, step_id, contact_id, mailbox_id, to_email, subject, status, scheduled_at, tracking_token, step_order, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-        uid(), orgId, campaign.id, steps[0].id, contact.id, slot.mailbox.id, contact.email, steps[0].subject, "queued",
-        at.toISOString(), uid().replace(/-/g, ""), steps[0].step_order, nowISO());
+      let tzBasis = "campaign", tzUsed = campaign.timezone || null;
+      try {
+        const lt = nextLeadSendTime({ at, campaign, lead: contact });
+        at = new Date(lt.scheduled_at || lt.at || at);
+        tzBasis = lt.timezone_basis || lt.basis || tzBasis;
+        tzUsed = lt.timezone_used || lt.timezone || tzUsed;
+      } catch {
+        at = applySendingWindow(at, { windowStart: campaign.send_window_start, windowEnd: campaign.send_window_end, timezone: campaign.timezone });
+      }
+      if (freeze && at < new Date(freeze.ends_at)) at = new Date(freeze.ends_at);
+      const sendId = uid(), token = uid().replace(/-/g, "");
+      try {
+        await run(env, `INSERT INTO scheduled_sends (id, org_id, campaign_id, step_id, contact_id, mailbox_id, to_email, subject, status, scheduled_at, tracking_token, step_order, timezone_basis, timezone_used, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+          sendId, orgId, campaign.id, steps[0].id, contact.id, slot.mailbox.id, contact.email, steps[0].subject, "queued",
+          at.toISOString(), token, steps[0].step_order, tzBasis, tzUsed, nowISO());
+      } catch {
+        await run(env, `INSERT INTO scheduled_sends (id, org_id, campaign_id, step_id, contact_id, mailbox_id, to_email, subject, status, scheduled_at, tracking_token, step_order, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+          sendId, orgId, campaign.id, steps[0].id, contact.id, slot.mailbox.id, contact.email, steps[0].subject, "queued",
+          at.toISOString(), token, steps[0].step_order, nowISO());
+      }
       slot.usedToday++;
       scheduled++;
     }

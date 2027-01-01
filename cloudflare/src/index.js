@@ -16,7 +16,7 @@ import { createAccount, migrateAccount, ensureMembership, resolveWorkspaceAccess
 export { WorkspaceRoom };
 
 const VERSION = "4.0.0";
-const SCHEMA_VERSION = "6"; // 6: oauth_import_queue for guided bulk OAuth sign-in
+const SCHEMA_VERSION = "7"; // roadmap slices: icp, playbooks, sales intel, salesforce, checklist, roadmap, personalisation, linkedin, lead timezones // 6: oauth_import_queue for guided bulk OAuth sign-in
 let v2 = null;
 let p0 = null;
 let account = null;

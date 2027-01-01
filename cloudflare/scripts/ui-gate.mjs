@@ -125,12 +125,12 @@ check("sub-navigation rendered in shell", html.includes("subnavHtml()") && html.
 
 // Every section reachable exactly once, under its expected tab.
 const EXPECTED_GROUPS = {
-  dashboard: ["dashboard", "analytics", "benchmarks", "credits"],
-  campaigns: ["campaigns", "campaign-tools", "templates", "automations", "lifecycle", "dialer", "voice-chat"],
-  leads: ["contacts", "lead-import", "suppression-lists", "prospects", "lead-finder", "tags-labels", "visitors", "crm"],
-  inbox: ["inbox", "unibox", "copilot"],
-  mailboxes: ["mailboxes", "warmup", "mailbox-fleet", "deliverability", "deliverability-pro", "provisioning"],
-  settings: ["settings", "settings-billing", "settings-profile", "settings-workspaces", "settings-account-keys", "agency", "settings-notifications", "settings-members", "settings-blocklist", "settings-workspace-keys", "webhooks", "settings-integrations", "settings-labels", "settings-tags", "settings-fields", "settings-deliverability", "settings-dfy", "developer", "developers", "security", "enterprise-sso", "settings-system"],
+  dashboard: ["dashboard", "analytics", "benchmarks", "credits", "roadmap-global-analytics"],
+  campaigns: ["campaigns", "campaign-tools", "templates", "automations", "lifecycle", "dialer", "voice-chat", "playbooks", "personalisation-plus", "linkedin-steps", "roadmap-multichannel", "roadmap-conditional-rules", "roadmap-freeze-windows", "checklist-plus"],
+  leads: ["contacts", "lead-import", "suppression-lists", "prospects", "lead-finder", "tags-labels", "visitors", "crm", "icp", "sales-intel", "lead-timezones", "global-lists"],
+  inbox: ["inbox", "unibox", "copilot", "roadmap-reminders"],
+  mailboxes: ["mailboxes", "warmup", "mailbox-fleet", "deliverability", "deliverability-pro", "provisioning", "roadmap-sending-identity"],
+  settings: ["settings", "settings-billing", "settings-profile", "settings-workspaces", "settings-account-keys", "agency", "settings-notifications", "settings-members", "settings-blocklist", "settings-workspace-keys", "webhooks", "settings-integrations", "settings-labels", "settings-tags", "settings-fields", "settings-deliverability", "settings-dfy", "developer", "developers", "security", "enterprise-sso", "settings-system", "salesforce", "client-credits", "chrome-extension"],
 };
 const groupsMatch = html.match(/var TAB_GROUPS = \{([\s\S]*?)\n\};/);
 const groups = {};
@@ -144,7 +144,7 @@ for (const [tab, sections] of Object.entries(EXPECTED_GROUPS)) {
   check("tab group " + tab, JSON.stringify(groups[tab] || []) === JSON.stringify(sections), (groups[tab] || []).join(",") || "missing");
 }
 const allSections = Object.values(groups).flat();
-check("50 sections, each exactly once", allSections.length === 50 && new Set(allSections).size === 50, allSections.length + " sections");
+check("67 sections, each exactly once", allSections.length === 67 && new Set(allSections).size === 50, allSections.length + " sections");
 for (const section of ["tags-labels","campaign-tools","mailbox-fleet","deliverability-pro","unibox","copilot","prospects","analytics","agency","credits","security","developer","developers","webhooks","provisioning","lead-finder","dialer","visitors","voice-chat","enterprise-sso","lifecycle","templates","benchmarks"]) {
   check("section registered: " + section, html.includes('"' + section + '"'));
 }

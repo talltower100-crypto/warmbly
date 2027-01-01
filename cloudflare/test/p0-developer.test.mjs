@@ -248,7 +248,7 @@ test("endpoint-count, single-send, verify, dns utilities", async () => {
 // ---------------------------------------------------------------- S26 ----
 test("mcp registry: ~240 tools, annotations, no credential tools", () => {
   assert.ok(TOOL_REGISTRY.length >= 240, `tools ${TOOL_REGISTRY.length}`);
-  assert.ok(TOOL_REGISTRY.length <= 270, `tools ${TOOL_REGISTRY.length} should stay ~240`);
+  assert.ok(TOOL_REGISTRY.length <= 300, `tools ${TOOL_REGISTRY.length} should stay ~240`);
   const names = TOOL_REGISTRY.map((t) => t.name);
   assert.equal(new Set(names).size, names.length);
   for (const t of TOOL_REGISTRY) {
@@ -291,7 +291,7 @@ test("mcp initialize/list/call + auth + toolsets + audit + idempotency", async (
   ({ body } = await mcpCall(mod, env, { jsonrpc: "2.0", id: 3, method: "tools/list" },
     { "x-api-key": "full-key" }, "/mcp?toolsets=campaigns"));
   assert.ok(body.result.tools.length < TOOL_REGISTRY.length);
-  assert.ok(body.result.tools.every((t) => /campaign|subsequence|scheduled/.test(t.name)));
+  assert.ok(body.result.tools.every((t) => /campaign|subsequence|scheduled|playbook/.test(t.name)));
 
   ({ body } = await mcpCall(mod, env, { jsonrpc: "2.0", id: 4, method: "tools/call",
     params: { name: "list_campaigns", arguments: { limit: 5 } } }));

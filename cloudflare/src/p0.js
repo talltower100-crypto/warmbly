@@ -43,7 +43,16 @@ import { createScoring } from "./p0/scoring.js";
 import { createBenchmarks } from "./p0/benchmarks.js";
 import { createPackaging } from "./p0/packaging.js";
 import { createSuppressionLists } from "./p0/suppression-lists.js";
-const MODULE_FACTORIES = [createPlatform, createCredits, createWebhooks2, createSecurity, createTags, createLeads, createLabels, createCopy, createSubsequences, createSafety, createMailboxControls, createTasksSteps, createDeliverability, createTrackingDomains, createGuardrails, createPlacement, createVerify, createInbox2, createReplyAgent, createNotifications, createCopilot, createEnrich, createAnalytics, createClients, createWorkspaces, createAliases, createMcp, createIntegrations2, createProvisioning, createLeadFinder, createPartnerApi, createDialer, createVisitors, createVoiceAgents, createEnterpriseIdentity, createLifecycle, createTemplates, createScoring, createBenchmarks, createPackaging, createSuppressionLists];
+import { createIcp } from "./p0/icp.js";
+import { createPlaybooks } from "./p0/playbooks.js";
+import { createSalesIntel } from "./p0/sales-intel.js";
+import { createSalesforce } from "./p0/salesforce.js";
+import { createChecklistPlus } from "./p0/checklist-plus.js";
+import { createRoadmapPlus } from "./p0/roadmap-plus.js";
+import { createPersonalisationPlus } from "./p0/personalisation-plus.js";
+import { createLinkedInSteps } from "./p0/linkedin-steps.js";
+import { createLeadTimezone } from "./p0/lead-timezone.js";
+const MODULE_FACTORIES = [createPlatform, createCredits, createWebhooks2, createSecurity, createTags, createLeads, createLabels, createCopy, createSubsequences, createSafety, createMailboxControls, createTasksSteps, createDeliverability, createTrackingDomains, createGuardrails, createPlacement, createVerify, createInbox2, createReplyAgent, createNotifications, createCopilot, createEnrich, createAnalytics, createClients, createWorkspaces, createAliases, createMcp, createIntegrations2, createProvisioning, createLeadFinder, createPartnerApi, createDialer, createVisitors, createVoiceAgents, createEnterpriseIdentity, createLifecycle, createTemplates, createScoring, createBenchmarks, createPackaging, createSuppressionLists, createIcp, createPlaybooks, createSalesIntel, createSalesforce, createChecklistPlus, createRoadmapPlus, createPersonalisationPlus, createLinkedInSteps, createLeadTimezone];
 export function registerP0(factory) { MODULE_FACTORIES.push(factory); }
 
 export function createP0(deps) {

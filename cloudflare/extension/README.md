@@ -37,8 +37,9 @@ developer account; the unpacked install above needs no account.
    into their attached list). Click **Save lead**.
 
 Saving uses the public API with your key (`x-api-key` header):
-`GET /api/lists`, `GET /api/campaigns`, and
-`POST /api/contacts/import` with `{ contacts: [...], list_id }`.
+`GET /api/lists`, `GET /api/campaigns`, `GET /api/global-lists`,
+`POST /api/contacts/import` with `{ contacts: [...], list_id }`, and
+`POST /api/chrome-extension/quick-action` for a global list destination.
 Duplicates are matched by email, not created twice.
 
 ## Permissions, in plain terms
