@@ -441,6 +441,16 @@ export function createV2(deps) {
     await run(env, `UPDATE warmup_tasks SET to_org_id=(SELECT org_id FROM mailboxes WHERE mailboxes.id=warmup_tasks.to_mailbox_id) WHERE to_org_id IS NULL`);
     return { created: orgCreated + (pool.created || 0), org_created: orgCreated, pool };
   }
+  const convoCache = new Map();
+  async function warmupConversation(env, orgId) {
+    const key = orgId + ":" + new Date().toISOString().slice(0, 13);
+    if (!convoCache.has(key)) {
+      const orgCfg = await orgSettings(env, orgId);
+      convoCache.set(key, await generateWarmupConversation(env, {}, { openaiKey: orgCfg.openai_api_key, model: orgCfg.ai_model }));
+      if (convoCache.size > 50) convoCache.clear();
+    }
+    return convoCache.get(key);
+  }
   async function processWarmupTasks(env, limit = 100) {
     const due = await all(env, `SELECT * FROM warmup_tasks WHERE status='queued' AND task_date<=? ORDER BY created_at LIMIT ?`, today(), limit);
     let sent = 0, simulated = 0, failed = 0;
@@ -453,8 +463,7 @@ export function createV2(deps) {
         await run(env, `UPDATE warmup_tasks SET status='failed', error='Mailbox unavailable' WHERE id=?`, task.id);
         failed++; continue;
       }
-      const orgCfg = await orgSettings(env, from.org_id);
-      const convo = await generateWarmupConversation(env, {}, { openaiKey: orgCfg.openai_api_key, model: orgCfg.ai_model });
+      const convo = await warmupConversation(env, from.org_id);
       const opening = convo.turns?.[0] || "Hi, hope your week is going well. Let me know when you have a moment to catch up.";
       const body = opening + `\n\nref: ${task.token}`;
       let bodyKey = null;
@@ -505,8 +514,7 @@ export function createV2(deps) {
     const recipient = await one(env, `SELECT * FROM mailboxes WHERE id=?`, task.to_mailbox_id);
     const sender = await one(env, `SELECT * FROM mailboxes WHERE id=?`, task.from_mailbox_id);
     if (recipient && sender && recipient.status !== "quarantined" && !task.reply_status) {
-      const orgCfg = await orgSettings(env, recipient.org_id);
-      const convo = await generateWarmupConversation(env, {}, { openaiKey: orgCfg.openai_api_key, model: orgCfg.ai_model });
+      const convo = await warmupConversation(env, recipient.org_id);
       const replyText = (convo.turns?.[1] || "Thanks for the note, appreciate it. Let us catch up properly soon.") + `\n\nref: ${task.token}`;
       const creds = await transportCreds(env, recipient);
       const result = await sendMessage(env, recipient, creds, {

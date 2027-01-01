@@ -937,7 +937,7 @@ function deleteSuppression(id) {
 
 // ---------- Mailboxes ----------
 function poolTierOptions(selected) {
-  return [["standard", "Standard tier"], ["premium", "Premium tier"]].map(function (o) {
+  return [["regular", "Regular tier"], ["premium", "Premium tier"]].map(function (o) {
     return '<option value="' + o[0] + '"' + (selected === o[0] ? " selected" : "") + ">" + o[1] + "</option>";
   }).join("");
 }
@@ -952,9 +952,9 @@ function viewMailboxes() {
       if (m.transport === "gmail_api" || m.provider === "gmail") oauthBtn = '<button class="btn btn-sm" onclick="connectOAuth(' + q(m.id) + "," + q("gmail") + ')">Connect with Google</button>';
       else if (m.transport === "microsoft_graph" || m.provider === "microsoft") oauthBtn = '<button class="btn btn-sm" onclick="connectOAuth(' + q(m.id) + "," + q("microsoft") + ')">Connect with Microsoft</button>';
       var poolCell = m.pool_enrolled
-        ? badge("In global pool", "badge-green") + '<div class="muted">' + esc(m.pool_tier || "standard") + " tier</div>"
+        ? badge("In global pool", "badge-green") + '<div class="muted">' + esc(m.pool_tier || "regular") + " tier</div>"
           + '<button class="btn-ghost btn-sm" style="margin-top:6px" onclick="poolUnenroll(' + q(m.id) + ')">Leave pool</button>'
-        : '<select class="inline-select" id="pool-tier-' + i + '">' + poolTierOptions(m.pool_tier || "standard") + "</select>"
+        : '<select class="inline-select" id="pool-tier-' + i + '">' + poolTierOptions(m.pool_tier || "regular") + "</select>"
           + '<div style="margin-top:6px"><button class="btn-ghost btn-sm" onclick="poolEnrollFromMailbox(' + q(m.id) + "," + i + ')">Join global pool</button></div>';
       var health = Math.max(0, Math.min(100, Number(m.health_score) || 0));
       return '<tr><td><span class="strong">' + esc(m.email) + '</span><div class="muted">' + esc(m.display_name || "") + '</div><div style="margin-top:6px">' + transportBadge(m) + " " + badge(m.provider || "mailbox", "badge-blue") + "</div></td>"
@@ -1036,7 +1036,7 @@ function newMailbox() {
     + '<label>Spacing (minutes)</label><input id="mb-spacing" type="number" value="10">'
     + '<div class="check-row"><input id="mb-pool-enroll" type="checkbox"><div><label for="mb-pool-enroll">Enroll in the global warmup pool</label>'
     + '<p class="help">Exchange warmup mail with mailboxes in other workspaces.</p></div></div>'
-    + '<label>Pool tier</label><select id="mb-pool-tier">' + poolTierOptions("standard") + "</select>"
+    + '<label>Pool tier</label><select id="mb-pool-tier">' + poolTierOptions("regular") + "</select>"
     + '<div class="row" style="margin-top:20px"><button class="btn" onclick="submitMailbox()">Connect mailbox</button><button class="btn-ghost" onclick="closeForm()">Cancel</button></div>';
   openModal("Connect mailbox", body);
   toggleMailboxFields();
@@ -1063,7 +1063,7 @@ function submitMailbox() {
   var credential = el("mb-credential").value;
   if (credential) payload.credential = credential;
   var enroll = el("mb-pool-enroll").checked;
-  var tier = val("mb-pool-tier") || "standard";
+  var tier = val("mb-pool-tier") || "regular";
   api("/api/mailboxes", { method: "POST", body: payload }).then(function (m) {
     var next = Promise.resolve();
     if (enroll && m && m.id) {
@@ -1171,7 +1171,7 @@ function deleteMailbox(id) {
   });
 }
 function poolEnrollFromMailbox(id, index) {
-  var tier = val("pool-tier-" + index) || "standard";
+  var tier = val("pool-tier-" + index) || "regular";
   api("/api/pool/enroll", { method: "POST", body: { mailbox_id: id, tier: tier } }).then(function () {
     toast("Mailbox enrolled in the global warmup pool.", "success");
     render();
@@ -1224,7 +1224,7 @@ function viewWarmup() {
     });
     var myEnrolled = enrolled.filter(function (e) { return e.is_mine; });
     var enrolledRows = myEnrolled.map(function (e) {
-      return '<tr><td><span class="strong">' + esc(e.email) + "</span></td><td>" + badge(e.tier || "standard", "badge-blue") + "</td>"
+      return '<tr><td><span class="strong">' + esc(e.email) + "</span></td><td>" + badge(e.tier || "regular", "badge-blue") + "</td>"
         + '<td><button class="btn-ghost btn-sm" onclick="poolUnenroll(' + q(e.mailbox_id) + ')">Leave pool</button></td></tr>';
     });
     var byTier = poolStats.by_tier || {};
@@ -1247,7 +1247,7 @@ function viewWarmup() {
       + statCard("Verified today", poolStats.verified_today || 0, "Warmup mail confirmed")
       + "</div>"
       + '<div class="row"><select class="inline-select" id="pool-enroll-mailbox" style="min-width:220px">' + mailboxOptions + "</select>"
-      + '<select class="inline-select" id="pool-enroll-tier">' + poolTierOptions("standard") + "</select>"
+      + '<select class="inline-select" id="pool-enroll-tier">' + poolTierOptions("regular") + "</select>"
       + '<button class="btn-ghost" onclick="poolEnrollFromWarmup()">Enroll mailbox</button></div>'
       + (enrolledRows.length ? '<h3 style="margin-top:18px">Your mailboxes in the pool</h3>' + table(["Mailbox", "Tier", ""], enrolledRows) : '<p class="muted" style="margin-top:14px">None of your mailboxes are in the global pool yet.</p>')
       + "</div>"
@@ -1278,7 +1278,7 @@ function runPool() {
 function poolEnrollFromWarmup() {
   var mailboxId = val("pool-enroll-mailbox");
   if (!mailboxId) { toast("Connect a mailbox first.", "error"); return; }
-  api("/api/pool/enroll", { method: "POST", body: { mailbox_id: mailboxId, tier: val("pool-enroll-tier") || "standard" } }).then(function () {
+  api("/api/pool/enroll", { method: "POST", body: { mailbox_id: mailboxId, tier: val("pool-enroll-tier") || "regular" } }).then(function () {
     toast("Mailbox enrolled in the global warmup pool.", "success");
     render();
   }).catch(function (e) { toast(e.message || e, "error"); });
@@ -1615,7 +1615,7 @@ function viewSettings() {
     var disabled = canManage ? "" : " disabled";
 
     var memberRows = members.map(function (m) {
-      var roles = ["owner", "admin", "member", "viewer"];
+      var roles = ["owner", "admin", "member"];
       if (roles.indexOf(m.role) < 0 && m.role) roles.push(m.role);
       var options = roles.map(function (role) {
         return '<option value="' + esc(role) + '"' + (m.role === role ? " selected" : "") + ">" + esc(role) + "</option>";
@@ -1682,7 +1682,7 @@ function viewSettings() {
       + table(["Member", "Role", "Joined", ""], memberRows)
       + '<h3>Invite a teammate</h3>'
       + '<label>Email</label><input id="invite-member-email" type="email" placeholder="teammate@company.com">'
-      + '<label>Role</label><select id="invite-member-role"><option value="admin">Admin</option><option value="member" selected>Member</option><option value="viewer">Viewer</option></select>'
+      + '<label>Role</label><select id="invite-member-role"><option value="admin">Admin</option><option value="member" selected>Member</option></select>'
       + '<div class="row" style="margin-top:16px"><button class="btn" onclick="inviteMember()">Create invite</button></div>'
       + '<p class="help">You will get a copyable accept link to share with your teammate.</p>'
       + '<h3 style="margin-top:20px">Invites</h3>' + table(["Email", "Role", "Status"], inviteRows)
