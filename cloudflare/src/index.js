@@ -10,13 +10,20 @@ import { sendMessage } from "./transport/index.js";
 import { blobBackend, putBody } from "./blobs.js";
 import { cancelPendingForContact } from "./sequence.js";
 import { findBlock } from "./blocklist.js";
+import { createAccount, migrateAccount, ensureMembership, resolveWorkspaceAccess,
+  presentProfile, avatarUrlFor, initialsFor } from "./account.js";
 
 export { WorkspaceRoom };
 
 const VERSION = "4.0.0";
-const SCHEMA_VERSION = "4";
+const SCHEMA_VERSION = "5";
 let v2 = null;
 let p0 = null;
+let account = null;
+function getAccount() {
+  if (!account) account = createAccount({ all, one, run, uid, nowISO, json, fail, bodyJSON, logActivity, signJWT });
+  return account;
+}
 function getP0() {
   if (!p0) p0 = createP0({ all, one, run, uid, nowISO, today, json, fail, bodyJSON, logActivity,
     encryptCredential, parseEncryptionKey, hashPassword, verifyPassword, signJWT, verifyJWT, signToken, verifyToken,
@@ -200,6 +207,7 @@ async function migrate(env) {
   } catch {}
   await env.DB.batch(TABLES.map((sql) => env.DB.prepare(sql)));
   await getV2().migrateV2(env);
+  await migrateAccount(env, { all, one, run, uid, nowISO });
   await getP0().migrate(env);
   await run(env, `CREATE TABLE IF NOT EXISTS _schema_meta (key TEXT PRIMARY KEY, value TEXT)`);
   await run(env, `INSERT INTO _schema_meta (key, value) VALUES ('version', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`, SCHEMA_VERSION);
@@ -436,9 +444,18 @@ async function authenticate(req, env) {
   if (token.split(".").length === 3 && env.SESSION_SECRET) {
     const payload = await verifyJWT(token, env.SESSION_SECRET);
     if (payload && payload.org_id && payload.sub) {
-      const user = await one(env, `SELECT id, org_id, email, role FROM users WHERE id=? AND org_id=?`, payload.sub, payload.org_id);
-      if (user) return { org_id: user.org_id, user_id: user.id, email: user.email, role: user.role, via: "session" };
-      return null;
+      // The token names the active workspace; membership (or agency
+      // ownership) is re-checked per request so switching re-scopes all
+      // data and a removed member loses access immediately.
+      const user = await one(env, `SELECT * FROM users WHERE id=?`, payload.sub);
+      if (!user) return null;
+      const access = await resolveWorkspaceAccess(env, { all, one, run, uid, nowISO }, user, payload.org_id);
+      if (!access) return null;
+      if (access.org.status === "off" && access.role === "client") return null;
+      return { org_id: payload.org_id, workspace_id: payload.org_id, user_id: user.id,
+        email: user.email, name: user.name || null, role: access.role, via: "session",
+        home_org_id: user.org_id, client_id: user.client_id || null,
+        avatar_url: avatarUrlFor(user), initials: initialsFor(user.name, user.email) };
     }
   }
   const hash = await sha256Hex(token);
@@ -545,15 +562,29 @@ async function handleAPI(req, env, url, seg) {
   if (publicV2) return publicV2;
   const publicP0 = await getP0().publicRoutes(req, env, url, seg);
   if (publicP0) return publicP0;
+  const publicAccount = await getAccount().publicRoutes(req, env, url, seg);
+  if (publicAccount) return publicAccount;
   // Public / setup routes
   if (seg[1] === "auth" && seg[2] === "login" && method === "POST") {
     if (!env.SESSION_SECRET) return fail("Server is not configured: SESSION_SECRET is missing", 503);
     const { email, password } = await bodyJSON(req);
     if (!isEmail(email || "") || !password) return fail("Email and password are required");
-    const user = await one(env, `SELECT u.*, o.name AS org_name FROM users u JOIN organizations o ON o.id=u.org_id WHERE u.email=?`, String(email).trim().toLowerCase());
+    const user = await one(env, `SELECT * FROM users WHERE email=?`, String(email).trim().toLowerCase());
     if (!user || !(await verifyPassword(password, user.password_hash))) return fail("Invalid email or password", 401);
-    const token = await signJWT({ sub: user.id, org_id: user.org_id, email: user.email, role: user.role, exp: Math.floor(Date.now() / 1000) + 7 * 86400 }, env.SESSION_SECRET);
-    return json({ token, user: { id: user.id, email: user.email, name: user.name, role: user.role, org_id: user.org_id, org_name: user.org_name } });
+    // Land back in the workspace the user last switched to, when they
+    // still belong to it; otherwise their home workspace.
+    let orgId = user.org_id, role = user.role, orgName = null;
+    const wanted = user.active_org_id || user.org_id;
+    const access = await resolveWorkspaceAccess(env, { all, one, run, uid, nowISO }, user, wanted);
+    if (access && !(access.org.status === "off" && access.role === "client")) {
+      orgId = wanted; role = access.role; orgName = access.org.name;
+    } else {
+      const home = await one(env, `SELECT name FROM organizations WHERE id=?`, orgId);
+      orgName = home?.name || null;
+      await run(env, `UPDATE users SET active_org_id=? WHERE id=?`, orgId, user.id).catch(() => {});
+    }
+    const token = await signJWT({ sub: user.id, org_id: orgId, email: user.email, role, exp: Math.floor(Date.now() / 1000) + 7 * 86400 }, env.SESSION_SECRET);
+    return json({ token, user: presentProfile(user, { id: orgId, name: orgName }, role) });
   }
   if (seg[1] === "setup" && method === "POST") {
     if (!env.SETUP_TOKEN || req.headers.get("x-setup-token") !== env.SETUP_TOKEN) return fail("Invalid setup token", 403);
@@ -567,22 +598,31 @@ async function handleAPI(req, env, url, seg) {
     await run(env, `INSERT INTO organizations (id, name, created_at) VALUES (?,?,?)`, orgId, org_name || "My Workspace", nowISO());
     await run(env, `INSERT INTO users (id, org_id, email, name, password_hash, role, created_at) VALUES (?,?,?,?,?,?,?)`,
       userId, orgId, String(email).trim().toLowerCase(), name || "Admin", await hashPassword(password), "admin", nowISO());
+    await ensureMembership(env, { all, one, run, uid, nowISO }, userId, orgId, "admin");
+    await run(env, `UPDATE users SET active_org_id=? WHERE id=?`, orgId, userId).catch(() => {});
     const seed = await seedWorkspace(env, orgId, name);
     const token = await signJWT({ sub: userId, org_id: orgId, email: String(email).trim().toLowerCase(), role: "admin", exp: Math.floor(Date.now() / 1000) + 7 * 86400 }, env.SESSION_SECRET);
-    return json({ token, org_id: orgId, user_id: userId, seed }, 201);
+    return json({ token, org_id: orgId, user_id: userId, seed,
+      user: presentProfile({ id: userId, email: String(email).trim().toLowerCase(), name: name || "Admin", org_id: orgId },
+        { id: orgId, name: org_name || "My Workspace" }, "admin") }, 201);
   }
 
   const auth = await authenticate(req, env);
   if (!auth) return fail("Authentication required", 401);
   const orgId = auth.org_id;
+  const authedAccount = await getAccount().routes(req, env, url, seg, auth);
+  if (authedAccount) return authedAccount;
   const authedV2 = await getV2().handleAuthed(req, env, url, seg, auth);
   if (authedV2) return authedV2;
   const authedP0 = await getP0().routes(req, env, url, seg, auth);
   if (authedP0) return authedP0;
 
   if (seg[1] === "auth" && seg[2] === "me" && method === "GET") {
-    const user = auth.user_id ? await one(env, `SELECT u.id, u.email, u.name, u.role, u.org_id, o.name AS org_name FROM users u JOIN organizations o ON o.id=u.org_id WHERE u.id=?`, auth.user_id) : null;
-    return json(user || { org_id: orgId, via: auth.via });
+    if (auth.via === "session" && auth.user_id) {
+      const profile = await getAccount().profilePayload(env, auth);
+      if (profile) return json(profile);
+    }
+    return json({ org_id: orgId, via: auth.via });
   }
   if (seg[1] === "system" && method === "GET") {
     return json({ app: env.APP_NAME || "Warmbly", version: VERSION, transport: "live",
@@ -1135,6 +1175,11 @@ export default {
         const token = url.searchParams.get("token") || "";
         const payload = env.SESSION_SECRET ? await verifyJWT(token, env.SESSION_SECRET) : null;
         if (!payload?.org_id) return fail("Authentication required", 401);
+        const rtUser = payload.sub ? await one(env, `SELECT * FROM users WHERE id=?`, payload.sub) : null;
+        const rtAccess = rtUser
+          ? await resolveWorkspaceAccess(env, { all, one, run, uid, nowISO }, rtUser, payload.org_id) : null;
+        if (!rtAccess || (rtAccess.org.status === "off" && rtAccess.role === "client"))
+          return fail("Authentication required", 401);
         const stub = env.ROOMS.get(env.ROOMS.idFromName("org:" + payload.org_id));
         const headers = new Headers(req.headers);
         headers.set("X-Warmbly-User-Id", payload.sub || "");
