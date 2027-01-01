@@ -78,6 +78,52 @@ async function main() {
   const members = await api("/api/members", { token: tokenA });
   check("members list has owner + member", members.data?.length === 2 && members.data.some((m) => m.role === "owner"));
 
+  // Profile picture: upload, stable URL, member list, remove.
+  const pngB64 = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 73, 72, 68, 82]).toString("base64");
+  const avatarUp = await api("/api/profile/avatar", { method: "POST", token: tokenA,
+    body: { content_type: "image/png", content_base64: pngB64 } });
+  check("profile picture upload", avatarUp.status === 200 && avatarUp.data?.has_avatar === true && !!avatarUp.data?.avatar_url,
+    "status " + avatarUp.status + " " + JSON.stringify(avatarUp.json).slice(0, 200));
+  const avatarServed = avatarUp.data?.avatar_url ? await api(avatarUp.data.avatar_url) : { status: 0 };
+  check("profile picture served from stable URL", avatarServed.status === 200
+    && (avatarServed.headers.get("content-type") || "").includes("image/png"));
+  const membersAvatar = await api("/api/members", { token: tokenA });
+  check("member list shows profile picture", membersAvatar.data?.some((m) => m.avatar_url === avatarUp.data?.avatar_url));
+  const avatarBad = await api("/api/profile/avatar", { method: "POST", token: tokenA,
+    body: { content_type: "image/png", content_base64: Buffer.from("not an image").toString("base64") } });
+  check("non-image profile picture rejected", avatarBad.status === 415, "status " + avatarBad.status);
+
+  // Workspace switcher: create named workspace, isolation, rename, switch back.
+  const second = await api("/api/me/workspaces", { method: "POST", token: tokenA, body: { name: "QA Second " + suffix } });
+  check("create second workspace and switch into it", second.status === 201 && !!second.data?.token
+    && second.data?.workspace?.current === true && second.data?.workspace?.role === "owner",
+    "status " + second.status + " " + JSON.stringify(second.json).slice(0, 200));
+  if (second.data?.token) {
+    const tokenSecond = second.data.token;
+    const secondContacts = await api("/api/contacts", { token: tokenSecond });
+    check("second workspace data isolated (empty)", Array.isArray(secondContacts.data) && secondContacts.data.length === 0);
+    const renamed = await api("/api/me/workspaces/" + second.data.workspace_id,
+      { method: "PATCH", token: tokenSecond, body: { name: "QA Second Renamed " + suffix } });
+    check("workspace rename by owner", renamed.status === 200 && renamed.data?.name === "QA Second Renamed " + suffix);
+    const wsList = await api("/api/me/workspaces", { token: tokenSecond });
+    check("switcher lists both workspaces with roles", wsList.data?.workspaces?.length === 2
+      && wsList.data.workspaces.every((w) => w.role === "owner")
+      && wsList.data.workspaces.filter((w) => w.current).length === 1);
+    const backHome = await api("/api/me/workspaces/" + a.data.user.org_id + "/switch",
+      { method: "POST", token: tokenSecond, body: {} });
+    check("switch back to first workspace", backHome.status === 200 && backHome.data?.current_workspace_id === a.data.user.org_id);
+    const homeContacts = await api("/api/contacts", { token: backHome.data?.token || tokenA });
+    check("first workspace data intact after switching", (homeContacts.data?.length || 0) > 0);
+    const foreign = await api("/api/me/workspaces/" + b.data.user.org_id + "/switch",
+      { method: "POST", token: tokenSecond, body: {} });
+    check("switch into foreign workspace denied", foreign.status === 403, "status " + foreign.status);
+    const deleteSecond = await api("/api/workspace", { method: "DELETE", token: tokenSecond, body: { confirm: "DELETE" } });
+    check("second workspace cleaned up", deleteSecond.status === 200, "status " + deleteSecond.status);
+  }
+  const avatarRemoved = await api("/api/profile/avatar", { method: "DELETE", token: tokenA });
+  check("profile picture removed, initials fallback", avatarRemoved.status === 200
+    && avatarRemoved.data?.has_avatar === false && !!avatarRemoved.data?.initials);
+
   // System + settings.
   const system = await api("/api/system", { token: tokenA });
   check("system live transport + bindings", system.data?.transport === "live" && system.data?.bindings?.kv_bodies && system.data?.bindings?.ai && system.data?.bindings?.realtime);
