@@ -56,6 +56,8 @@ async function main() {
   check("health version 4.x", /^4\./.test(health.data?.version || ""));
   const ui = await api("/");
   check("dashboard served, no simulated-transport claim", ui.status === 200 && ui.text.includes("Warmbly") && !ui.text.includes("Simulated transport"));
+  const tabPairs = [...(ui.text.match(/var TABS = \[.*\];/)?.[0] || "").matchAll(/\["([a-z-]+)",\s*"([^"]+)"\]/g)].map((m) => m[1]);
+  check("exactly 6 top-level tabs", JSON.stringify(tabPairs) === JSON.stringify(["dashboard", "campaigns", "leads", "inbox", "mailboxes", "settings"]), tabPairs.join(","));
 
   // Signup two customers + invite flow.
   const a = await api("/api/auth/signup", { method: "POST", body: { email: `qa-a-${suffix}@example.com`, password: "qa-password-a-1", name: "QA A", org_name: "QA Org A " + suffix } });

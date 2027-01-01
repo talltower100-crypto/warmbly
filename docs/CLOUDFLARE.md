@@ -48,7 +48,7 @@ reports or a bounce rate above 5%.
 | Rust tracking | Worker endpoints `/t/o/:token`, `/t/c/:token`, `/u/:token` |
 | Blob store (filesystem/S3) | KV `warmbly-bodies` (R2-ready abstraction) |
 | Envelope encryption | AES-GCM with `ENCRYPTION_KEY`; credentials/tokens/secrets write-only, never returned |
-| React dashboard | Single-page dashboard served by the Worker (10 sections + Settings for providers, billing, integrations, AI, members) |
+| React dashboard | Single-page dashboard served by the Worker: exactly six sidebar tabs (Dashboard, Campaigns, Leads, Inbox, Mailboxes, Settings), every section reachable via sub-navigation inside its tab |
 
 ## Activation: what the operator supplies
 
@@ -147,7 +147,8 @@ without those credentials.
 Full master plan now implemented concurrently in `cloudflare/src/p0/`
 (40 modules total) with the UI regression gate (`cloudflare/scripts/ui-gate.mjs`:
 no raw code in visible dashboard text, balanced script tags, all sections
-registered; also asserted inside live QA and unit tests). Notifications
+registered, exactly six top-level sidebar tabs with every section reachable
+via sub-navigation; also asserted inside live QA). Notifications
 lives in the sidebar footer in normal flow; no floating header buttons.
 
 - S29 provisioning assistant (registrar/tenant-admin gates, order tracking,

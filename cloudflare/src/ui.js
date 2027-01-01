@@ -38,6 +38,10 @@ label{display:block;font-size:13px;font-weight:600;margin:12px 0 5px;color:#5753
 .nav-item{display:flex;align-items:center;gap:10px;padding:10px 12px;border-radius:9px;color:#e7dccf;text-decoration:none;font-weight:550;white-space:nowrap}
 .nav-item:hover{background:#2c2018;color:#fff}
 .nav-item.active{background:#ea580c;color:#fff}
+.subnav{display:flex;gap:8px;flex-wrap:wrap;margin:0 0 20px}
+.subnav-item{display:inline-flex;align-items:center;padding:8px 14px;border-radius:999px;border:1px solid #e7ded4;background:#fff;color:#57534e;text-decoration:none;font-weight:600;font-size:14px;white-space:nowrap}
+.subnav-item:hover{border-color:#ea580c;color:#c2410c}
+.subnav-item.active{background:#1c1410;border-color:#1c1410;color:#fff}
 .side-foot{margin-top:auto;font-size:12.5px;color:#c9b8a6;padding:10px 8px;line-height:1.55}
 .presence{display:flex;align-items:center;gap:7px;margin-top:10px;color:#e7dccf;font-weight:600;white-space:nowrap}
 .presence-dot{width:9px;height:9px;border-radius:99px;background:#22c55e;flex:0 0 auto;box-shadow:0 0 0 3px rgba(34,197,94,.22)}
@@ -120,7 +124,8 @@ tr:last-child td{border-bottom:0}
 <script>
 var token = localStorage.getItem("warmbly_token") || "";
 var me = null;
-var section = "dashboard";
+var requestedSection = new URLSearchParams(location.search).get("section") || "";
+var section = requestedSection || "dashboard";
 var loginMode = "signin";
 var inviteToken = "";
 var pendingConnected = "";
@@ -262,21 +267,53 @@ function updateSidebarMeta() {
   var p = el("side-presence");
   if (p) p.innerHTML = presenceHtml();
 }
-var NAV = [["dashboard", "Dashboard"], ["campaigns", "Campaigns"], ["contacts", "Contacts"], ["mailboxes", "Mailboxes"], ["warmup", "Warmup"], ["inbox", "Inbox"], ["crm", "CRM"], ["automations", "Automations"], ["deliverability", "Deliverability"], ["settings", "Settings"]];
+// Exactly six top-level tabs. Every section lives under one tab and stays
+// reachable through that tab's sub-navigation; go(section) deep links keep
+// working and activate the parent tab plus the section's sub-tab.
+var TABS = [["dashboard", "Dashboard"], ["campaigns", "Campaigns"], ["leads", "Leads"], ["inbox", "Inbox"], ["mailboxes", "Mailboxes"], ["settings", "Settings"]];
+var TAB_GROUPS = {
+  dashboard: [["dashboard", "Dashboard"], ["analytics", "Analytics"], ["benchmarks", "Benchmarks"], ["credits", "Credits"]],
+  campaigns: [["campaigns", "Campaigns"], ["campaign-tools", "Campaign Tools"], ["templates", "Templates"], ["automations", "Automations"], ["lifecycle", "Lifecycle"], ["dialer", "Dialer"], ["voice-chat", "Voice & Chat"]],
+  leads: [["contacts", "Contacts"], ["prospects", "Prospects"], ["lead-finder", "Lead Finder"], ["tags-labels", "Tags & Labels"], ["visitors", "Visitors"], ["crm", "CRM"]],
+  inbox: [["inbox", "Inbox"], ["unibox", "Unibox"], ["copilot", "Copilot"]],
+  mailboxes: [["mailboxes", "Mailboxes"], ["warmup", "Warmup"], ["mailbox-fleet", "Mailbox Fleet"], ["deliverability", "Deliverability"], ["deliverability-pro", "Deliverability Pro"], ["provisioning", "Provisioning"]],
+  settings: [["settings", "Settings"], ["agency", "Agency"], ["developer", "Developer"], ["developers", "Developers"], ["webhooks", "Webhooks"], ["security", "Security"], ["enterprise-sso", "Enterprise SSO"]]
+};
+var SECTION_TAB = {};
+TABS.forEach(function (t) {
+  (TAB_GROUPS[t[0]] || []).forEach(function (s) { SECTION_TAB[s[0]] = t[0]; });
+});
+function tabForSection(s) { return SECTION_TAB[s] || "settings"; }
+function subnavHtml() {
+  var items = TAB_GROUPS[tabForSection(section)] || [];
+  if (items.length < 2) return "";
+  return '<nav class="subnav" aria-label="Section">' + items.map(function (s) {
+    return '<a href="?section=' + encodeURIComponent(s[0]) + '" class="subnav-item' + (section === s[0] ? " active" : "") + '" onclick="go(' + q(s[0]) + ');return false">' + esc(s[1]) + "</a>";
+  }).join("") + "</nav>";
+}
 function shell(content) {
-  var nav = NAV.map(function (n) {
-    return '<a href="#" class="nav-item' + (section === n[0] ? " active" : "") + '" onclick="go(' + q(n[0]) + ');return false">' + n[1] + "</a>";
+  var activeTab = tabForSection(section);
+  var nav = TABS.map(function (t) {
+    return '<a href="#" class="nav-item' + (activeTab === t[0] ? " active" : "") + '" onclick="goTab(' + q(t[0]) + ');return false">' + t[1] + "</a>";
   }).join("");
   el("app").innerHTML = '<div class="layout"><aside class="sidebar"><div class="brand"><span class="flame">&#128293;</span>Warmbly</div>' + nav
     + '<div class="side-foot"><div id="side-transport">' + transportSidebarHtml() + '</div><div id="side-presence">' + presenceHtml() + "</div>"
     + '<div style="margin-top:12px">' + esc(me ? (me.email || "") : "") + '<br><a href="#" style="color:#fdba74" onclick="logout();return false">Sign out</a></div></div></aside>'
-    + '<main class="main">' + content + "</main></div>";
+    + '<main class="main">' + subnavHtml() + content + "</main></div>";
   if (scrollRestoreY != null && !suppressScrollRestore) {
     window.scrollTo(0, scrollRestoreY);
     scrollRestoreY = null;
   }
 }
-function go(s) { section = s; render(); }
+function goTab(tab) {
+  var items = TAB_GROUPS[tab] || [];
+  go(items.length ? items[0][0] : "dashboard");
+}
+function go(s) {
+  section = s;
+  try { history.replaceState(null, "", location.pathname + "?section=" + encodeURIComponent(s)); } catch (e) {}
+  render();
+}
 function logout() {
   token = "";
   me = null;
@@ -526,9 +563,10 @@ function afterAuth(data) {
   token = data.token;
   me = data.user;
   localStorage.setItem("warmbly_token", token);
-  section = "dashboard";
+  section = requestedSection || "dashboard";
+  requestedSection = "";
   inviteToken = "";
-  if (window.history && history.replaceState) history.replaceState(null, "", location.pathname);
+  if (window.history && history.replaceState) history.replaceState(null, "", location.pathname + (section === "dashboard" ? "" : "?section=" + encodeURIComponent(section)));
   connectRealtime();
   refreshTransport();
   render();
@@ -1997,9 +2035,14 @@ function deleteHook(id) {
 window.__extraViews = {};
 window.registerSection = function (name, label, fn) {
   window.__extraViews[name] = fn;
-  if (!NAV.some(function (n) { return n[0] === name; })) {
-    var idx = NAV.findIndex(function (n) { return n[0] === "settings"; });
-    NAV.splice(idx < 0 ? NAV.length : idx, 0, [name, label]);
+  var tab = SECTION_TAB[name];
+  if (tab) {
+    var entry = (TAB_GROUPS[tab] || []).filter(function (s) { return s[0] === name; })[0];
+    if (entry && label) entry[1] = label;
+  } else {
+    // Unmapped sections land under Settings so the sidebar stays at six tabs.
+    SECTION_TAB[name] = "settings";
+    TAB_GROUPS.settings.push([name, label || name]);
   }
 };
 function render() {
@@ -2010,7 +2053,8 @@ function render() {
     deliverability: viewDeliverability, settings: viewSettings
   };
   Object.assign(views, window.__extraViews || {});
-  (views[section] || viewDashboard)();
+  if (!views[section]) section = "dashboard";
+  views[section]();
 }
 (function boot() {
   var params = new URLSearchParams(location.search);
