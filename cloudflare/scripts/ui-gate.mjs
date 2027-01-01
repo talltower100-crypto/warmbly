@@ -79,6 +79,30 @@ for (const marker of ["Getting started", "gettingStartedHtml", "dismissGettingSt
   "@media(max-width:480px)", "word-break:normal", "hyphens:none"]) {
   check("parity surface present: " + marker, html.includes(marker));
 }
+// No cut-off descriptive text: card-style buttons inherit the global
+// button nowrap unless they opt back into wrapping, which clipped the
+// Help topic descriptions mid-sentence (2027-01-01). Every descriptive
+// card button must wrap, shrink, and let its text children shrink.
+for (const cls of ["help-topic", "gs-step", "provider-row", "kpi-btn"]) {
+  const rule = html.match(new RegExp("\\." + cls + "\\{[^}]*\\}"));
+  check("descriptive card wraps: ." + cls,
+    !!rule && rule[0].includes("white-space:normal") && rule[0].includes("min-width:0"),
+    rule ? rule[0].slice(0, 120) : "rule missing");
+}
+check("help topic description is a wrapping block",
+  /\.help-topic span\{display:block[^}]*white-space:normal/.test(html));
+check("card button text children can shrink",
+  html.includes(".gs-step>span,.provider-row>span") && html.includes("min-width:0}"));
+for (const grid of ["grid", "grid-2", "kpi-row", "kanban", "help-grid", "gs-steps"]) {
+  check("grid cannot overflow narrow screens: ." + grid,
+    new RegExp("\\." + grid + "\\{[^}]*minmax\\(min\\(").test(html));
+}
+// Ellipsis truncation is allowed only for the narrow workspace switcher,
+// where the full name is in the menu; descriptive text must wrap fully.
+const ellipsisRules = [...html.matchAll(/([^{}]+)\{[^}]*text-overflow:ellipsis[^}]*\}/g)].map((m) => m[1].trim());
+check("ellipsis only on narrow workspace switcher",
+  ellipsisRules.every((sel) => sel.includes(".ws-switch")), ellipsisRules.join(" | ") || "none");
+check("no line-clamp truncation anywhere", !html.includes("line-clamp"));
 check("PlusVibe shell present", html.includes("topbar") && html.includes("rail-toggle") && html.includes("openPalette"));
 check("sub-navigation rendered in shell", html.includes("subnavHtml()") && html.includes("subnav-item"));
 
