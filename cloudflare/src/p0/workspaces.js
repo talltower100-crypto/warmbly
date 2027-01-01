@@ -2,6 +2,7 @@
 // Cross-workspace actions require ownership (agency_org_id, an owned group,
 // or instance admin); everything else is denied.
 import { failCode, requireRole, requireWrite } from "./shared.js";
+import { ensureMembership, validateWorkspaceName } from "../account.js";
 
 const TABLES = [
   `CREATE TABLE IF NOT EXISTS workspace_groups (id TEXT PRIMARY KEY, owner_org_id TEXT NOT NULL, name TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)`,
@@ -142,6 +143,7 @@ export function createWorkspaces(deps) {
     await run(env, `INSERT INTO organizations (id, name, created_at) VALUES (?,?,?)`,
       newOrgId, String(d.name || "New workspace").slice(0, 160), nowISO());
     try { await run(env, `UPDATE organizations SET agency_org_id=? WHERE id=?`, auth.org_id, newOrgId); } catch {}
+    if (auth.user_id) await ensureMembership(env, deps, auth.user_id, newOrgId, "owner");
     items.push({ item: "workspace", status: "done", detail: "Workspace created" });
     const runId = uid();
     await run(env, `INSERT INTO workspace_provisioning_runs (id, org_id, new_org_id, template_id, status, created_at) VALUES (?,?,?,?,?,?)`,
@@ -503,7 +505,9 @@ export function createWorkspaces(deps) {
     }
     if (seg[2] === "provision" && method === "POST") {
       const d = await bodyJSON(req);
-      if (!d.name) return failCode("New workspace name is required.");
+      const checked = validateWorkspaceName(d.name);
+      if (!checked.ok) return failCode(checked.error, 400, "invalid_name");
+      d.name = checked.name;
       return json(await provision(env, auth, d), 201);
     }
     if (seg[2] === "copy-settings" && method === "POST") {
@@ -583,8 +587,9 @@ export function createWorkspaces(deps) {
         return json({ workspace_id: targetId, name: org.name, status: org.status || "active", usage: await counts(env, targetId) });
       if (!seg[3] && (method === "PATCH" || method === "PUT")) {
         const d = await bodyJSON(req);
-        const name = String(d.name || "").trim();
-        if (!name) return failCode("A workspace name is required.", 400, "missing_name");
+        const checked = validateWorkspaceName(d.name);
+        if (!checked.ok) return failCode(checked.error, 400, "invalid_name");
+        const name = checked.name;
         await run(env, `UPDATE organizations SET name=? WHERE id=?`, name, targetId);
         await logActivity(env, orgId, "workspace_renamed", "organization", targetId, name);
         return json({ workspace_id: targetId, name, status: org.status || "active" });
@@ -710,7 +715,16 @@ function privacyRequest() {
     ["POST", "/api/workspaces/copy-settings", "Copy settings between owned workspaces"],
     ["GET", "/api/workspaces/usage", "Usage dashboard across owned workspaces"],
     ["GET", "/api/workspaces/{id}/impact", "Workspace on/off impact preview"],
-    ["PATCH", "/api/workspaces/{id}", "Rename an owned workspace"],
+    ["PATCH", "/api/workspaces/{id}", "Rename a workspace you own or administer"],
+    ["GET", "/api/me/workspaces", "Workspaces your login can switch to, with your role in each"],
+    ["POST", "/api/me/workspaces", "Create a workspace and switch to it"],
+    ["POST", "/api/me/workspaces/{id}/switch", "Switch the active workspace (issues a re-scoped session token)"],
+    ["PATCH", "/api/me/workspaces/{id}", "Rename a workspace (owner or admin)"],
+    ["GET", "/api/profile", "Your profile, including profile picture"],
+    ["PATCH", "/api/profile", "Update your profile name"],
+    ["POST", "/api/profile/avatar", "Upload or replace your profile picture (PNG/JPEG/GIF/WebP, max 2 MB)"],
+    ["DELETE", "/api/profile/avatar", "Remove your profile picture"],
+    ["GET", "/api/users/{id}/avatar", "Stable profile picture URL"],
     ["POST", "/api/workspaces/{id}/toggle", "Turn a workspace on or off"],
     ["GET", "/api/workspaces/{id}/deep-links", "Deep links into a workspace"],
     ["GET", "/api/workspaces/connect-links", "Mailbox connect links"],
