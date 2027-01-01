@@ -31,6 +31,10 @@ const tabPairs = tabsMatch ? [...tabsMatch[0].matchAll(/\["([a-z-]+)",\s*"([^"]+
 check("exactly 6 top-level tabs", tabPairs.length === 6, tabPairs.map((t) => t[0]).join(",") || "none found");
 check("tab ids and labels", JSON.stringify(tabPairs) === JSON.stringify(EXPECTED_TABS), JSON.stringify(tabPairs));
 check("sidebar renders from TABS only", html.includes("TABS.map(") && !html.includes("NAV.splice") && !html.includes("var NAV"));
+for (const re of [/Freemium/i, /Upgrade Now/i, /upgrade to (unlock|access)/i, /pricing modal/i]) {
+  check("no freemium gating string " + re, !re.test(html));
+}
+check("PlusVibe shell present", html.includes("topbar") && html.includes("rail-toggle") && html.includes("openPalette"));
 check("sub-navigation rendered in shell", html.includes("subnavHtml()") && html.includes("subnav-item"));
 
 // Every section reachable exactly once, under its expected tab.
