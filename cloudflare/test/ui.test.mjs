@@ -93,6 +93,11 @@ const CONTRACT_PATHS = [
   "/api/workspaces/usage",
   "/api/workspaces/provision",
   "/api/workspaces/:id",
+  "/api/profile",
+  "/api/profile/avatar",
+  "/api/me/workspaces",
+  "/api/me/workspaces/:id",
+  "/api/me/workspaces/:id/switch",
   "/api/agency/switcher",
   "/api/blocklist",
   "/api/blocklist/:id",
@@ -376,4 +381,39 @@ test("interpolated data is escaped and ids are quoted safely", () => {
   assert.ok(UI_HTML.includes("JSON.stringify"));
   // Toasts use textContent, never innerHTML with event data.
   assert.ok(UI_HTML.includes("node.textContent"));
+});
+
+test("iconography: one SVG set, labeled rail, no emoji glyph icons", () => {
+  // Conventional, distinct icon per destination (inbox tray != mail envelope).
+  assert.ok(UI_HTML.includes('var TAB_ICONS = { dashboard: "grid", campaigns: "send", leads: "users", inbox: "inbox", mailboxes: "mail", settings: "settings" }'));
+  assert.ok(UI_HTML.includes("var ICON_PATHS = {"));
+  assert.ok(UI_HTML.includes('stroke-width="1.8"'));
+  assert.ok(UI_HTML.includes('stroke="currentColor"'));
+  assert.ok(UI_HTML.includes('icon(TAB_ICONS[t[0]] || "grid", 20)'));
+  // Icon + text label, tooltip and aria-label on every rail item.
+  assert.ok(UI_HTML.includes('class="nav-label"'));
+  assert.ok(UI_HTML.includes("data-nav-icon="));
+  // Labeled by default on wide screens; explicit toggle choice remembered.
+  assert.ok(UI_HTML.includes("window.innerWidth > 768"));
+  assert.ok(UI_HTML.includes('saved === "0"'));
+  // Top bar / search / actions use the same set, not emoji or font glyphs.
+  for (const name of ["bell", "moon", "search", "flame", "more", "chart", "copy", "x"]) {
+    assert.ok(UI_HTML.includes('icon("' + name + '"'), "icon " + name);
+  }
+  for (const glyph of ["\u{1F514}", "\u{1F525}", "\u{1F50D}", "☺", "✉", "▦", "⋯", "⧉", "⇪", "▾", "✕"]) {
+    assert.ok(!UI_HTML.includes(glyph), "no glyph icon " + glyph);
+  }
+  // KPI and empty-state chips use icons, not the label's first letter.
+  assert.ok(UI_HTML.includes("icon(kpiIconName(label), 20)"));
+  assert.ok(!UI_HTML.includes('esc(String(label || "?").slice(0, 1))'));
+});
+
+test("classification is a single badge-styled control, not badge + dropdown", () => {
+  assert.ok(UI_HTML.includes('class="badge-select cls-'));
+  assert.ok(UI_HTML.includes('id="inbox-classification"'));
+  assert.ok(UI_HTML.includes("select.badge-select.cls-interested"));
+  // The pane header no longer repeats the classification as a badge.
+  assert.ok(!UI_HTML.includes('"<span class=\\"spacer\\"></span>" + statusBadge(m.classification'));
+  // Warmup state is one badge-toggle in the status column.
+  assert.ok(UI_HTML.includes('class="badge-toggle '));
 });
