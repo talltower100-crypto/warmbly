@@ -5,6 +5,7 @@
 // after first_wait_days, respecting mailbox/campaign caps unless the rule
 // settings ignore mailbox limits (campaign limits still apply).
 import { failCode, requireWrite, requireAbility } from "./shared.js";
+import { findBlock } from "../blocklist.js";
 
 export const TRIGGER_TYPES = ["label", "reply_contains", "any_reply", "reply_except_ooo",
   "activity_click", "completed_no_reply", "no_reply_days"];
@@ -121,6 +122,11 @@ export function createSubsequences(deps) {
 
     const child = await campaignInOrg(env, orgId, childId);
     if (!child) return { enrolled: false, reason: "subsequence_not_found" };
+    // Suppression enforcement at enrollment (workspace-wide lists, lists
+    // scoped to this subsequence or its parent chain, Block List and
+    // unsubscribe/bounce suppressions). deliverSend re-checks at send time.
+    const blocked = await findBlock(one, env, orgId, contact.email, { campaignId: childId });
+    if (blocked) return { enrolled: false, reason: "suppressed", blocked };
     if (child.status === "paused" && source !== "manual") return { enrolled: false, reason: "subsequence_paused" };
     const step = await one(env, `SELECT * FROM campaign_steps WHERE org_id=? AND campaign_id=? ORDER BY step_order ASC LIMIT 1`, orgId, childId);
     const settings = parseJSON(rule.settings);
